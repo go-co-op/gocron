@@ -1487,7 +1487,7 @@ func nextAtTime(lastRun, date time.Time, atTimes []time.Time, policy DaylightSav
 	for i, at := range atTimes {
 		hour, minute, second := at.Clock()
 		candidate := time.Date(year, month, day, hour, minute, second, 0, lastRun.Location())
-		if candidate.Hour() != hour || candidate.Minute() != minute || candidate.Second() != second {
+		if candidate.Day() != day || candidate.Hour() != hour || candidate.Minute() != minute || candidate.Second() != second {
 			var ok bool
 			if candidate, ok = daylightSavingsTimeGapAdjust(candidate, day, at, policy); !ok {
 				continue

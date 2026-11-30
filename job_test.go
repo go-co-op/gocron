@@ -2774,6 +2774,50 @@ func TestCalendarJobNextMidnightGapSkip(t *testing.T) {
 	}
 }
 
+func TestSchedulerNextRunSkippedCalendarDate(t *testing.T) {
+	// Apia skipped December 30, 2011. Normalizing noon on that date changes
+	// the date without changing the clock time.
+	location, err := time.LoadLocation("Pacific/Apia")
+	require.NoError(t, err)
+	atTimes := NewAtTimes(NewAtTime(12, 0, 0))
+	tests := []struct {
+		name       string
+		definition JobDefinition
+		startDay   int
+		want       time.Time
+	}{
+		{"daily interval two", DailyJob(2, atTimes), 28, time.Date(2012, 1, 1, 12, 0, 0, 0, location)},
+		{"weekly Friday", WeeklyJob(1, NewWeekdays(time.Friday), atTimes), 29, time.Date(2012, 1, 6, 12, 0, 0, 0, location)},
+		{"monthly 30th", MonthlyJob(1, NewDaysOfTheMonth(30), atTimes), 29, time.Date(2012, 1, 30, 12, 0, 0, 0, location)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, policy := range []DaylightSavingsTimePolicy{
+				DaylightSavingsTimeDefault,
+				DaylightSavingsTimeSkip,
+				DaylightSavingsTimeRunAfterTransition,
+			} {
+				s, err := NewScheduler(
+					WithClock(clockwork.NewFakeClockAt(time.Date(2011, 12, tt.startDay, 13, 0, 0, 0, location))),
+					WithLocation(location),
+				)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, s.Shutdown()) })
+				j, err := s.NewJob(tt.definition, NewTask(func() {}), WithDaylightSavingsTimePolicy(policy))
+				require.NoError(t, err)
+				s.Start()
+				next, err := j.NextRun()
+				require.NoError(t, err)
+				want := tt.want
+				if policy != DaylightSavingsTimeSkip {
+					want = time.Date(2011, 12, 31, 12, 0, 0, 0, location)
+				}
+				assert.Equal(t, want, next, "policy %v", policy)
+			}
+		})
+	}
+}
+
 func TestSchedulerNextRunsMidnightTransition(t *testing.T) {
 	location, err := time.LoadLocation("America/Santiago")
 	require.NoError(t, err)
