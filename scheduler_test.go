@@ -3892,6 +3892,54 @@ func TestScheduler_WithGlobalJobOptions_MultipleCallsAppend(t *testing.T) {
 	require.NoError(t, s.Shutdown())
 }
 
+func TestScheduler_WithGlobalJobOptions_JobStartAtOverridesGlobal(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	now := time.Date(2024, time.January, 1, 9, 0, 0, 0, time.UTC)
+
+	t.Run("start date time overrides global start immediately", func(t *testing.T) {
+		s := newTestScheduler(t,
+			WithClock(clockwork.NewFakeClockAt(now)),
+			WithLocation(time.UTC),
+			WithGlobalJobOptions(WithStartAt(WithStartImmediately())),
+		)
+
+		startAt := now.Add(10 * time.Minute)
+		j, err := s.NewJob(
+			DurationJob(time.Hour),
+			NewTask(func() {}),
+			WithStartAt(WithStartDateTime(startAt)),
+		)
+		require.NoError(t, err)
+
+		s.Start()
+
+		nextRun, err := j.NextRun()
+		require.NoError(t, err)
+		assert.Equal(t, startAt, nextRun)
+
+		require.NoError(t, s.Shutdown())
+	})
+
+	t.Run("start immediately overrides global start date time", func(t *testing.T) {
+		s := newTestScheduler(t,
+			WithClock(clockwork.NewFakeClockAt(now)),
+			WithLocation(time.UTC),
+			WithGlobalJobOptions(WithStartAt(WithStartDateTime(now.Add(2*time.Hour)))),
+		)
+
+		_, err := s.NewJob(
+			DurationJob(time.Hour),
+			NewTask(func() {}),
+			WithStartAt(WithStartImmediately()),
+			WithStopAt(WithStopDateTime(now.Add(time.Hour))),
+		)
+		require.NoError(t, err)
+
+		require.NoError(t, s.Shutdown())
+	})
+}
+
 // TestScheduler_WithLimitedRuns_SkippedRunsDoNotConsumeBudget asserts
 // that runs aborted before the task function executes (for example,
 // by BeforeJobRunsSkipIfBeforeFuncErrors returning an error) do not
