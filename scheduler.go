@@ -316,6 +316,23 @@ func (s *scheduler) stopScheduler(result chan<- error) {
 			err = ErrStopExecutorTimedOut
 		}
 	}
+	if err == nil {
+		// every run has returned, but timing updates can be dropped while
+		// the executor stops; apply the buffered ones and clear the counts
+	drain:
+		for {
+			select {
+			case update := <-s.exec.jobTimingUpdateCh:
+				s.selectJobTimingUpdate(update)
+			default:
+				break drain
+			}
+		}
+		for id, j := range s.jobs {
+			j.running = 0
+			s.jobs[id] = j
+		}
+	}
 	for id, j := range s.jobs {
 		oldCtx := j.ctx
 		if j.parentCtx == nil {
@@ -697,9 +714,13 @@ func (s *scheduler) selectJobTimingUpdate(update jobTimingUpdate) {
 	}
 	if !update.startedAt.IsZero() {
 		j.lastRunStartedAt = update.startedAt
+		j.running++
 	}
 	if !update.completedAt.IsZero() {
 		j.lastRunCompletedAt = update.completedAt
+		if j.running > 0 {
+			j.running--
+		}
 	}
 	s.jobs[update.id] = j
 

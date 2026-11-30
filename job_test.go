@@ -2721,6 +2721,76 @@ func TestJob_IsRunning(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestJob_IsRunning_OverlappingRuns(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	start := time.Date(2024, time.January, 1, 9, 0, 0, 0, time.UTC)
+	fakeClock := clockwork.NewFakeClockAt(start)
+	s := newTestScheduler(t, WithClock(fakeClock), WithLocation(time.UTC))
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+
+	// not a singleton job, so a run that lasts longer than the interval
+	// overlaps with the next one
+	j, err := s.NewJob(
+		DurationJob(time.Minute),
+		NewTask(func() {
+			started <- struct{}{}
+			<-release
+		}),
+	)
+	require.NoError(t, err)
+
+	s.Start()
+
+	waitForNextRun := func(want time.Time) {
+		require.Eventually(t, func() bool {
+			next, nextErr := j.NextRun()
+			return nextErr == nil && next.Equal(want)
+		}, 5*time.Second, 10*time.Millisecond)
+	}
+	waitForStart := func() {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout waiting for job to start")
+		}
+	}
+
+	waitForNextRun(start.Add(time.Minute))
+	fakeClock.Advance(time.Minute)
+	waitForStart()
+
+	waitForNextRun(start.Add(2 * time.Minute))
+	fakeClock.Advance(time.Minute)
+	waitForStart()
+
+	require.Eventually(t, func() bool {
+		running, runErr := j.IsRunning()
+		return runErr == nil && running
+	}, 5*time.Second, 10*time.Millisecond)
+
+	// complete one of the two runs; the other is still running
+	release <- struct{}{}
+	require.Eventually(t, func() bool {
+		completedAt, completedErr := j.LastRunCompletedAt()
+		return completedErr == nil && !completedAt.IsZero()
+	}, 5*time.Second, 10*time.Millisecond)
+
+	running, err := j.IsRunning()
+	require.NoError(t, err)
+	assert.True(t, running)
+
+	release <- struct{}{}
+	require.Eventually(t, func() bool {
+		running, err = j.IsRunning()
+		return err == nil && !running
+	}, 5*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, s.Shutdown())
+}
+
 func TestCalendarJobNextMidnightTransition(t *testing.T) {
 	location, err := time.LoadLocation("America/Santiago")
 	require.NoError(t, err)
