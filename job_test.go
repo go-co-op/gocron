@@ -287,6 +287,27 @@ func TestDaylightSavingsTimePolicy_CronJob_CustomImplementation(t *testing.T) {
 	}
 }
 
+type hourlyUTCTestCron struct{}
+
+func (hourlyUTCTestCron) IsValid(_ string, _ *time.Location, _ time.Time) error {
+	return nil
+}
+
+func (hourlyUTCTestCron) Next(lastRun time.Time) time.Time {
+	return lastRun.Add(time.Hour).UTC()
+}
+
+// The fall-back guard compares the times of a custom Cron as it returned them.
+func TestCronJob_FallBack_CustomImplementationOtherZone(t *testing.T) {
+	americaNewYork, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+
+	lastRun := time.Date(2026, 11, 1, 1, 30, 0, 0, americaNewYork) // 01:30 EDT
+	j := cronJob{cronSchedule: hourlyUTCTestCron{}}
+	// 06:30 UTC is 01:30 EST, the same wall clock as lastRun.
+	assert.Equal(t, lastRun.Add(time.Hour).UTC(), j.next(lastRun))
+}
+
 func TestDaylightSavingsTimePolicy_CronJob_Execution(t *testing.T) {
 	americaNewYork, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)

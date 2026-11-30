@@ -1340,13 +1340,13 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 	// can only happen during a Daylight Saving Time fall-back.  Skip ahead when detected.
 	// The wall clocks are read in the time zone the crontab is evaluated in,
 	// which a TZ=/CRON_TZ= prefix can make differ from the scheduler's location.
-	loc := lastRun.Location()
+	// A custom Cron keeps the comparison of the times as it returned them.
+	lastWall, nextWall := lastRun, next
 	if cronImpl, ok := j.cronSchedule.(*defaultCron); ok {
 		if spec, ok := cronImpl.cronSchedule.(*cron.SpecSchedule); ok && spec.Location != time.Local {
-			loc = spec.Location
+			lastWall, nextWall = lastRun.In(spec.Location), next.In(spec.Location)
 		}
 	}
-	lastWall, nextWall := lastRun.In(loc), next.In(loc)
 	if lastWall.Year() == nextWall.Year() &&
 		lastWall.Month() == nextWall.Month() &&
 		lastWall.Day() == nextWall.Day() &&
