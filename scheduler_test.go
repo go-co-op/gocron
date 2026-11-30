@@ -1598,6 +1598,10 @@ func TestScheduler_LimitMode_StopAndStart(t *testing.T) {
 					t.Fatalf("timed out waiting for the job to run after start %d", i+1)
 				}
 				require.NoError(t, s.StopJobs())
+				// drop the runs of this start, so the next one has to run again.
+				for len(jobRanCh) > 0 {
+					<-jobRanCh
+				}
 			}
 			require.NoError(t, s.Shutdown())
 		})
