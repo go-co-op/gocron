@@ -82,6 +82,8 @@ type jobOutCompleted struct {
 type jobIn struct {
 	id            uuid.UUID
 	shouldSendOut bool
+	// holdsLimiter is set when the run took the singleton reschedule limiter block.
+	holdsLimiter bool
 }
 
 type singletonRunner struct {
@@ -232,6 +234,7 @@ func (e *executor) start() {
 							// for a running job and reschedules if the channel is full.
 							select {
 							case runner.rescheduleLimiter <- struct{}{}:
+								jIn.holdsLimiter = true
 								runner.in <- jIn
 								// For intervalFromCompletion, skip rescheduling here - it will happen after job completes
 								if !j.intervalFromCompletion {
@@ -414,10 +417,10 @@ func (e *executor) singletonModeRunner(name string, in chan jobIn, wg *waitGroup
 			}
 
 			// remove the limiter block to allow another job to be scheduled.
-			// Runs queued in LimitModeWait hold no block, so don't wait for one.
-			select {
-			case <-rescheduleLimiter:
-			default:
+			// Runs queued in LimitModeWait hold no block, and must not take
+			// the one of a run queued after an update to LimitModeReschedule.
+			if jIn.holdsLimiter {
+				<-rescheduleLimiter
 			}
 		case <-e.ctx.Done():
 			e.logger.Debug("singletonModeRunner shutting down", "name", name)
