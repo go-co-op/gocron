@@ -234,6 +234,79 @@ func TestDaylightSavingsTimePolicy_CronJob_CalendarConstraints(t *testing.T) {
 	}
 }
 
+func TestDaylightSavingsTimePolicy_CronJob_MultipleTimes(t *testing.T) {
+	americaNewYork, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	americaSantiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name            string
+		crontab         string
+		location        *time.Location
+		lastRun         time.Time
+		expectedNextRun time.Time
+	}{
+		{
+			name:            "multiple hours runs gap hour after transition",
+			crontab:         "30 2,4 * * *",
+			location:        americaNewYork,
+			lastRun:         time.Date(2026, 3, 8, 1, 0, 0, 0, americaNewYork),
+			expectedNextRun: time.Date(2026, 3, 8, 3, 30, 0, 0, americaNewYork),
+		},
+		{
+			name:            "multiple hours advances to next regular hour after adjusted run",
+			crontab:         "30 2,4 * * *",
+			location:        americaNewYork,
+			lastRun:         time.Date(2026, 3, 8, 3, 30, 0, 0, americaNewYork),
+			expectedNextRun: time.Date(2026, 3, 8, 4, 30, 0, 0, americaNewYork),
+		},
+		{
+			name:            "every two hours runs gap hour at transition",
+			crontab:         "0 */2 * * *",
+			location:        americaNewYork,
+			lastRun:         time.Date(2026, 3, 8, 0, 0, 0, 0, americaNewYork),
+			expectedNextRun: time.Date(2026, 3, 8, 3, 0, 0, 0, americaNewYork),
+		},
+		{
+			name:            "multiple minutes in gap runs second adjusted minute",
+			crontab:         "15,45 2 * * *",
+			location:        americaNewYork,
+			lastRun:         time.Date(2026, 3, 8, 3, 15, 0, 0, americaNewYork),
+			expectedNextRun: time.Date(2026, 3, 8, 3, 45, 0, 0, americaNewYork),
+		},
+		{
+			name:            "multiple minutes in gap does not repeat after last adjusted minute",
+			crontab:         "15,45 2 * * *",
+			location:        americaNewYork,
+			lastRun:         time.Date(2026, 3, 8, 3, 45, 0, 0, americaNewYork),
+			expectedNextRun: time.Date(2026, 3, 9, 2, 15, 0, 0, americaNewYork),
+		},
+		{
+			name:            "midnight spring-forward with multiple hours",
+			crontab:         "30 0,6 * * *",
+			location:        americaSantiago,
+			lastRun:         time.Date(2026, 9, 5, 23, 0, 0, 0, americaSantiago),
+			expectedNextRun: time.Date(2026, 9, 6, 1, 30, 0, 0, americaSantiago),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cronImpl := newDefaultCronImplementation(false)
+			err := cronImpl.IsValid(tt.crontab, tt.location, tt.lastRun.Add(-time.Hour))
+			require.NoError(t, err)
+
+			j := cronJob{
+				crontab:                   tt.crontab,
+				cronSchedule:              cronImpl,
+				daylightSavingsTimePolicy: DaylightSavingsTimeRunAfterTransition,
+			}
+			assert.Equal(t, tt.expectedNextRun, j.next(tt.lastRun))
+		})
+	}
+}
+
 type daylightSavingsTimeTestCron struct {
 	nextRun time.Time
 }

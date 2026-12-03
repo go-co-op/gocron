@@ -1353,11 +1353,10 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 
 	// Handle Daylight Saving Time spring-forward with RunAfterTransition policy:
 	// The cron library skips non-existent times during a Daylight Saving Time gap.
-	// When the policy is DaylightSavingsTimeRunAfterTransition, check the days from
-	// lastRun's day (the gap may still be ahead on it) up to next for one where the
-	// target wall-clock time falls in a Daylight Saving Time gap. If found, return the
-	// clock-adjusted (normalized) time for that day instead of skipping, but only if
-	// the expression permits it.
+	// When the policy is DaylightSavingsTimeRunAfterTransition, check any
+	// spring-forward transition between lastRun and next for a scheduled wall-clock
+	// time that fell in the gap. If found, return its clock-adjusted post-transition
+	// instant instead of skipping.
 	if j.daylightSavingsTimePolicy == DaylightSavingsTimeRunAfterTransition {
 		// Next alone cannot tell us whether a custom cron intended to run on an
 		// intermediate date. Only adjust parsed, calendar-based default schedules.
@@ -1373,29 +1372,73 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 		if loc == time.Local {
 			loc = lastRun.Location()
 		}
-		nextLocal := next.In(loc)
-		// Use a copy in UTC to test the requested wall-clock time without a DST
-		// gap. This delegates all expression rules, including DOM/DOW wildcard
-		// and OR semantics, to the parser's schedule without mutating shared state.
-		wallSchedule := *spec
-		wallSchedule.Location = time.UTC
-		for day := lastRun.In(loc); day.Before(next); day = day.AddDate(0, 0, 1) {
-			candidate := time.Date(day.Year(), day.Month(), day.Day(),
-				nextLocal.Hour(), nextLocal.Minute(), nextLocal.Second(), 0, loc)
-			if candidate.Hour() != nextLocal.Hour() || candidate.Minute() != nextLocal.Minute() || candidate.Second() != nextLocal.Second() {
-				wallTime := time.Date(day.Year(), day.Month(), day.Day(),
-					nextLocal.Hour(), nextLocal.Minute(), nextLocal.Second(), 0, time.UTC)
-				if !wallSchedule.Next(wallTime.Add(-time.Second)).Equal(wallTime) {
-					continue
-				}
-				candidate = daylightSavingsTimeRunAfterTransitionTime(candidate, day.Day(), nextLocal.Hour(), nextLocal.Minute(), nextLocal.Second())
-				if candidate.After(lastRun) && candidate.Before(next) {
-					return candidate.In(lastRun.Location())
-				}
-			}
-		}
+		return cronNextInSpringForwardGap(spec, loc, lastRun, next)
 	}
 
+	return next
+}
+
+func cronNextInSpringForwardGap(spec *cron.SpecSchedule, loc *time.Location, lastRun, next time.Time) time.Time {
+	// Use a copy in UTC to evaluate scheduled wall-clock times without DST gaps.
+	// This delegates all expression rules, including DOM/DOW wildcard and OR
+	// semantics, to the parser's schedule without mutating shared state.
+	wallSchedule := *spec
+	wallSchedule.Location = time.UTC
+
+	checkTransition := func(transition time.Time) (time.Time, bool) {
+		if transition.IsZero() || !transition.Before(next) {
+			return time.Time{}, false
+		}
+		_, offsetBefore := transition.Add(-time.Nanosecond).In(loc).Zone()
+		afterLocal := transition.In(loc)
+		_, offsetAfter := afterLocal.Zone()
+		gap := time.Duration(offsetAfter-offsetBefore) * time.Second
+		if gap <= 0 {
+			return time.Time{}, false
+		}
+
+		gapEnd := time.Date(
+			afterLocal.Year(), afterLocal.Month(), afterLocal.Day(),
+			afterLocal.Hour(), afterLocal.Minute(), afterLocal.Second(), 0, time.UTC,
+		)
+		gapStart := gapEnd.Add(-gap)
+
+		var searchFrom time.Time
+		if lastRun.Before(transition) {
+			searchFrom = gapStart.Add(-time.Second)
+		} else {
+			elapsed := lastRun.Sub(transition)
+			if elapsed >= gap {
+				return time.Time{}, false
+			}
+			searchFrom = gapStart.Add(elapsed)
+		}
+
+		wallTime := wallSchedule.Next(searchFrom)
+		if wallTime.IsZero() || !wallTime.Before(gapEnd) {
+			return time.Time{}, false
+		}
+		candidate := transition.Add(wallTime.Sub(gapStart))
+		if candidate.After(lastRun) && candidate.Before(next) {
+			return candidate.In(lastRun.Location()), true
+		}
+		return time.Time{}, false
+	}
+
+	start, end := lastRun.In(loc).ZoneBounds()
+	if candidate, ok := checkTransition(start); ok {
+		return candidate
+	}
+	for !end.IsZero() && end.Before(next) {
+		if candidate, ok := checkTransition(end); ok {
+			return candidate
+		}
+		_, nextEnd := end.In(loc).ZoneBounds()
+		if !nextEnd.After(end) {
+			break
+		}
+		end = nextEnd
+	}
 	return next
 }
 
