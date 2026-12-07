@@ -1553,6 +1553,11 @@ func TestScheduler_WithOptionsErrors(t *testing.T) {
 			WithMonitor(nil),
 			ErrWithMonitorNil,
 		},
+		{
+			"WithMonitorStatus nil",
+			WithMonitorStatus(nil),
+			ErrWithMonitorNil,
+		},
 	}
 
 	for _, tt := range tests {
@@ -3335,6 +3340,157 @@ func TestScheduler_WithMonitor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testMonitorStatus implements MonitorStatus recording the status and
+// error passed to RecordJobTimingWithStatus for each run.
+type testMonitorStatus struct {
+	mu      sync.Mutex
+	records []testMonitorStatusRecord
+}
+
+type testMonitorStatusRecord struct {
+	startTime time.Time
+	endTime   time.Time
+	id        uuid.UUID
+	name      string
+	tags      []string
+	status    JobStatus
+	err       error
+}
+
+func (t *testMonitorStatus) IncrementJob(_ uuid.UUID, _ string, _ []string, _ JobStatus) {}
+
+func (t *testMonitorStatus) RecordJobTiming(_, _ time.Time, _ uuid.UUID, _ string, _ []string) {}
+
+func (t *testMonitorStatus) RecordJobTimingWithStatus(startTime, endTime time.Time, id uuid.UUID, name string, tags []string, status JobStatus, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.records = append(t.records, testMonitorStatusRecord{
+		startTime: startTime,
+		endTime:   endTime,
+		id:        id,
+		name:      name,
+		tags:      append([]string{}, tags...),
+		status:    status,
+		err:       err,
+	})
+}
+
+func (t *testMonitorStatus) recorded() []testMonitorStatusRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]testMonitorStatusRecord{}, t.records...)
+}
+
+func TestScheduler_WithMonitorStatus(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	errJobFailed := errors.New("job failed")
+
+	tests := []struct {
+		name       string
+		task       any
+		wantStatus JobStatus
+		wantErr    error
+	}{
+		{"successful job", func() {}, Success, nil},
+		{"failing job", func() error { return errJobFailed }, Fail, errJobFailed},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			monitor := &testMonitorStatus{}
+			s := newTestScheduler(t, WithMonitorStatus(monitor))
+
+			jobName := "job-with-status"
+			tags := []string{"one", "two"}
+			j, err := s.NewJob(
+				DurationJob(time.Second),
+				NewTask(tt.task),
+				WithName(jobName),
+				WithTags(tags...),
+				WithStartAt(WithStartImmediately()),
+				WithLimitedRuns(1),
+			)
+			require.NoError(t, err)
+			s.Start()
+
+			require.Eventually(t, func() bool {
+				return len(monitor.recorded()) == 1
+			}, time.Second, time.Millisecond)
+
+			require.NoError(t, s.Shutdown())
+
+			rec := monitor.recorded()[0]
+			assert.Equal(t, j.ID(), rec.id)
+			assert.Equal(t, jobName, rec.name)
+			assert.Equal(t, tags, rec.tags)
+			assert.Equal(t, tt.wantStatus, rec.status)
+			assert.False(t, rec.endTime.Before(rec.startTime), "end time must not be before start time")
+
+			if tt.wantErr == nil {
+				assert.NoError(t, rec.err)
+			} else {
+				assert.ErrorIs(t, rec.err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestScheduler_WithMonitorStatusPanicRecovered(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	monitor := &testMonitorStatus{}
+	s := newTestScheduler(t, WithMonitorStatus(monitor))
+
+	panicValue := "boom"
+	_, err := s.NewJob(
+		DurationJob(time.Second),
+		NewTask(func() { panic(panicValue) }),
+		WithName("panicking-job"),
+		WithStartAt(WithStartImmediately()),
+		WithLimitedRuns(1),
+		WithEventListeners(
+			AfterJobRunsWithPanic(func(_ uuid.UUID, _ string, _ any) {}),
+		),
+	)
+	require.NoError(t, err)
+	s.Start()
+
+	require.Eventually(t, func() bool {
+		return len(monitor.recorded()) == 1
+	}, time.Second, time.Millisecond)
+
+	require.NoError(t, s.Shutdown())
+
+	rec := monitor.recorded()[0]
+	assert.Equal(t, Fail, rec.status)
+	require.ErrorIs(t, rec.err, ErrPanicRecovered)
+	assert.Contains(t, rec.err.Error(), panicValue)
+}
+
+func TestScheduler_WithMonitorStatusUnset(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	// WithMonitorStatus rejects nil; a scheduler without it must not
+	// emit MonitorStatus calls or panic.
+	s := newTestScheduler(t)
+
+	var runs atomic.Int32
+	_, err := s.NewJob(
+		DurationJob(time.Second),
+		NewTask(func() { runs.Add(1) }),
+		WithStartAt(WithStartImmediately()),
+		WithLimitedRuns(1),
+	)
+	require.NoError(t, err)
+	s.Start()
+
+	require.Eventually(t, func() bool {
+		return runs.Load() == int32(1)
+	}, time.Second, time.Millisecond)
+	require.NoError(t, s.Shutdown())
 }
 
 func TestScheduler_WithStartAtDateTimePast(t *testing.T) {
