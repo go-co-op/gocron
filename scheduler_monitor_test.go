@@ -584,6 +584,15 @@ func TestSchedulerMonitor_ConcurrencyLimitReached(t *testing.T) {
 
 			started := make(chan struct{}, 1)
 			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblockJobs := func() { releaseOnce.Do(func() { close(release) }) }
+
+			// guarantee the blocked task is released and the scheduler
+			// shut down on any failure path; safe to repeat at success.
+			defer func() {
+				unblockJobs()
+				_ = s.Shutdown()
+			}()
 
 			jobOptions := append([]JobOption{WithStartAt(WithStartImmediately())}, tt.jobOptions...)
 			_, err := s.NewJob(
@@ -612,7 +621,7 @@ func TestSchedulerMonitor_ConcurrencyLimitReached(t *testing.T) {
 				return hasConcurrencyLimitCall(monitor, tt.wantLimitType)
 			}, time.Second, time.Millisecond, "no ConcurrencyLimitReached call with type %q", tt.wantLimitType)
 
-			close(release)
+			unblockJobs()
 			require.NoError(t, s.Shutdown())
 
 			assert.Positive(t, monitor.getConcurrencyLimitCount(), "ConcurrencyLimitReached should have been called")
