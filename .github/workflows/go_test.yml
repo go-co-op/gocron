@@ -29,3 +29,6 @@ jobs:
           version: v2.15.0
       - name: test
         run: make test_ci
+      - name: test prometheus monitor
+        working-directory: monitors/prometheus
+        run: go test -race ./...
