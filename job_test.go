@@ -82,6 +82,22 @@ func TestCronJob_next_DaylightSavingsTime(t *testing.T) {
 			time.Date(2026, 6, 15, 1, 30, 0, 0, americaNewYork),
 			time.Date(2026, 6, 16, 1, 30, 0, 0, americaNewYork),
 		},
+		{
+			// The scheduler runs in UTC and the crontab names New York.
+			// 05:30 UTC is 01:30 EDT and 06:30 UTC is 01:30 EST.
+			"fall back - crontab time zone differs from the scheduler, should not run twice",
+			"CRON_TZ=America/New_York 30 1 * * *",
+			time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC),
+			time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
+		},
+		{
+			// The scheduler runs in New York and the crontab names UTC, which
+			// has no fall-back. 05:30 UTC and 06:30 UTC are both 01:30 in New York.
+			"fall back - crontab in UTC keeps both runs",
+			"TZ=UTC 30 5,6 * * *",
+			time.Date(2026, 11, 1, 1, 30, 0, 0, americaNewYork),              // 05:30 UTC
+			time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC).In(americaNewYork), // 01:30 EST
+		},
 	}
 
 	for _, tt := range tests {
@@ -89,7 +105,7 @@ func TestCronJob_next_DaylightSavingsTime(t *testing.T) {
 			cronImpl := newDefaultCronImplementation(false)
 			// IsValid needs a "now" before the first expected match so the
 			// parsed schedule can find at least one future occurrence.
-			err := cronImpl.IsValid(tt.crontab, americaNewYork, tt.lastRun.Add(-time.Hour))
+			err := cronImpl.IsValid(tt.crontab, tt.lastRun.Location(), tt.lastRun.Add(-time.Hour))
 			require.NoError(t, err)
 
 			j := cronJob{crontab: tt.crontab, cronSchedule: cronImpl}
@@ -177,6 +193,9 @@ func TestDaylightSavingsTimePolicy_CronJob_CalendarConstraints(t *testing.T) {
 		expectedNextRun time.Time
 	}{
 		{"daily adjusts on transition day", "30 2 * * *", false, march7, adjusted},
+		{"daily from earlier on transition day", "30 2 * * *", false, time.Date(2026, 3, 8, 1, 0, 0, 0, americaNewYork), adjusted},
+		{"seconds from earlier on transition day", "15 30 2 * * *", true, time.Date(2026, 3, 8, 0, 0, 0, 0, americaNewYork), adjusted.Add(15 * time.Second)},
+		{"adjusted run is not repeated", "30 2 * * *", false, adjusted, time.Date(2026, 3, 9, 2, 30, 0, 0, americaNewYork)},
 		{"daily before transition", "30 2 * * *", false, march2, time.Date(2026, 3, 3, 2, 30, 0, 0, americaNewYork)},
 		{"weekday excludes Sunday", "30 2 * * MON", false, march2, monday},
 		{"weekday includes Sunday", "30 2 * * SUN", false, march2, adjusted},
@@ -271,22 +290,46 @@ func TestDaylightSavingsTimePolicy_CronJob_CustomImplementation(t *testing.T) {
 	}
 }
 
+type hourlyUTCTestCron struct{}
+
+func (hourlyUTCTestCron) IsValid(_ string, _ *time.Location, _ time.Time) error {
+	return nil
+}
+
+func (hourlyUTCTestCron) Next(lastRun time.Time) time.Time {
+	return lastRun.Add(time.Hour).UTC()
+}
+
+// The fall-back guard compares the times of a custom Cron as it returned them.
+func TestCronJob_FallBack_CustomImplementationOtherZone(t *testing.T) {
+	americaNewYork, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+
+	lastRun := time.Date(2026, 11, 1, 1, 30, 0, 0, americaNewYork) // 01:30 EDT
+	j := cronJob{cronSchedule: hourlyUTCTestCron{}}
+	// 06:30 UTC is 01:30 EST, the same wall clock as lastRun.
+	assert.Equal(t, lastRun.Add(time.Hour).UTC(), j.next(lastRun))
+}
+
 func TestDaylightSavingsTimePolicy_CronJob_Execution(t *testing.T) {
 	americaNewYork, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
 
-	start := time.Date(2026, 3, 7, 3, 0, 0, 0, americaNewYork)
+	march7 := time.Date(2026, 3, 7, 3, 0, 0, 0, americaNewYork)
 	tests := []struct {
 		name            string
 		crontab         string
+		start           time.Time
 		expectedNextRun time.Time
 	}{
-		{"Monday job runs on Monday", "30 2 * * MON", time.Date(2026, 3, 9, 2, 30, 0, 0, americaNewYork)},
-		{"daily job runs after transition", "30 2 * * *", time.Date(2026, 3, 8, 3, 30, 0, 0, americaNewYork)},
+		{"Monday job runs on Monday", "30 2 * * MON", march7, time.Date(2026, 3, 9, 2, 30, 0, 0, americaNewYork)},
+		{"daily job runs after transition", "30 2 * * *", march7, time.Date(2026, 3, 8, 3, 30, 0, 0, americaNewYork)},
+		{"started on transition day before the gap", "30 2 * * *", time.Date(2026, 3, 8, 1, 0, 0, 0, americaNewYork), time.Date(2026, 3, 8, 3, 30, 0, 0, americaNewYork)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			defer verifyNoGoroutineLeaks(t)
+			start := tt.start
 			clock := clockwork.NewFakeClockAt(start)
 			s := newTestScheduler(t, WithClock(clock), WithLocation(americaNewYork))
 			defer func() { require.NoError(t, s.Shutdown()) }()
@@ -311,6 +354,52 @@ func TestDaylightSavingsTimePolicy_CronJob_Execution(t *testing.T) {
 				t.Fatal("job did not run at its scheduled time")
 			}
 		})
+	}
+}
+
+func TestDaylightSavingsTimePolicy_MultipleAtTimes(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	day := func(hour, minute int) time.Time {
+		return time.Date(2027, time.March, 14, hour, minute, 0, 0, loc)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		policy DaylightSavingsTimePolicy
+		times  AtTimes
+		want   []time.Time
+	}{
+		{
+			"adjusted forward", DaylightSavingsTimeRunAfterTransition,
+			NewAtTimes(NewAtTime(2, 30, 0), NewAtTime(3, 15, 0)),
+			[]time.Time{day(3, 15), day(3, 30)},
+		},
+		{
+			"normalized backward", DaylightSavingsTimeDefault,
+			NewAtTimes(NewAtTime(1, 45, 0), NewAtTime(2, 30, 0)),
+			[]time.Time{day(1, 30), day(1, 45)},
+		},
+	} {
+		for _, schedule := range []struct {
+			name string
+			def  JobDefinition
+		}{
+			{"daily", DailyJob(1, tc.times)},
+			{"weekly", WeeklyJob(1, NewWeekdays(time.Sunday), tc.times)},
+			{"monthly", MonthlyJob(1, NewDaysOfTheMonth(14), tc.times)},
+		} {
+			t.Run(tc.name+"/"+schedule.name, func(t *testing.T) {
+				s := newTestScheduler(t, WithLocation(loc), WithClock(clockwork.NewFakeClockAt(day(0, 0))))
+				t.Cleanup(func() { assert.NoError(t, s.Shutdown()) })
+				j, err := s.NewJob(schedule.def, NewTask(func() {}), WithDaylightSavingsTimePolicy(tc.policy))
+				require.NoError(t, err)
+				s.Start()
+				runs, err := j.NextRuns(2)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, runs)
+			})
+		}
 	}
 }
 
@@ -633,6 +722,29 @@ func TestDailyJob_next(t *testing.T) {
 			assert.Equal(t, tt.expectedDurationToNextRun, next.Sub(tt.lastRun))
 		})
 	}
+}
+
+func TestWeeklyJobOwnsWeekdayInput(t *testing.T) {
+	now := time.Date(2024, 1, 7, 0, 0, 0, 0, time.UTC) // Sunday
+	s := newTestScheduler(t, WithClock(clockwork.NewFakeClockAt(now)), WithLocation(time.UTC))
+	t.Cleanup(func() { assert.NoError(t, s.Shutdown()) })
+
+	days := []time.Weekday{time.Friday, time.Monday}
+	j, err := s.NewJob(
+		WeeklyJob(1, func() []time.Weekday { return days }, NewAtTimes(NewAtTime(9, 0, 0))),
+		NewTask(func() {}),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []time.Weekday{time.Friday, time.Monday}, days, "registration reordered caller weekdays")
+
+	days[0], days[1] = time.Tuesday, time.Thursday
+	s.Start()
+	runs, err := j.NextRuns(2)
+	require.NoError(t, err)
+	assert.Equal(t, []time.Time{
+		time.Date(2024, 1, 8, 9, 0, 0, 0, time.UTC),
+		time.Date(2024, 1, 12, 9, 0, 0, 0, time.UTC),
+	}, runs, "changing caller weekdays changed the registered schedule")
 }
 
 func TestWeeklyJob_next(t *testing.T) {
@@ -2695,6 +2807,50 @@ func TestCalendarJobNextMidnightGapSkip(t *testing.T) {
 			j := &internalJob{daylightSavingsTimePolicy: DaylightSavingsTimeSkip}
 			require.NoError(t, tt.definition.setup(j, location, tt.lastRun))
 			require.Equal(t, time.Date(2024, 9, tt.skippedDay, 0, 30, 0, 0, location), j.next(tt.lastRun))
+		})
+	}
+}
+
+func TestSchedulerNextRunSkippedCalendarDate(t *testing.T) {
+	// Apia skipped December 30, 2011. Normalizing noon on that date changes
+	// the date without changing the clock time.
+	location, err := time.LoadLocation("Pacific/Apia")
+	require.NoError(t, err)
+	atTimes := NewAtTimes(NewAtTime(12, 0, 0))
+	tests := []struct {
+		name       string
+		definition JobDefinition
+		startDay   int
+		want       time.Time
+	}{
+		{"daily interval two", DailyJob(2, atTimes), 28, time.Date(2012, 1, 1, 12, 0, 0, 0, location)},
+		{"weekly Friday", WeeklyJob(1, NewWeekdays(time.Friday), atTimes), 29, time.Date(2012, 1, 6, 12, 0, 0, 0, location)},
+		{"monthly 30th", MonthlyJob(1, NewDaysOfTheMonth(30), atTimes), 29, time.Date(2012, 1, 30, 12, 0, 0, 0, location)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, policy := range []DaylightSavingsTimePolicy{
+				DaylightSavingsTimeDefault,
+				DaylightSavingsTimeSkip,
+				DaylightSavingsTimeRunAfterTransition,
+			} {
+				s, err := NewScheduler(
+					WithClock(clockwork.NewFakeClockAt(time.Date(2011, 12, tt.startDay, 13, 0, 0, 0, location))),
+					WithLocation(location),
+				)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, s.Shutdown()) })
+				j, err := s.NewJob(tt.definition, NewTask(func() {}), WithDaylightSavingsTimePolicy(policy))
+				require.NoError(t, err)
+				s.Start()
+				next, err := j.NextRun()
+				require.NoError(t, err)
+				want := tt.want
+				if policy != DaylightSavingsTimeSkip {
+					want = time.Date(2011, 12, 31, 12, 0, 0, 0, location)
+				}
+				assert.Equal(t, want, next, "policy %v", policy)
+			}
 		})
 	}
 }

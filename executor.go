@@ -82,6 +82,8 @@ type jobOutCompleted struct {
 type jobIn struct {
 	id            uuid.UUID
 	shouldSendOut bool
+	// holdsLimiter is set when the run took the singleton reschedule limiter block.
+	holdsLimiter bool
 }
 
 type singletonRunner struct {
@@ -186,6 +188,7 @@ func (e *executor) start() {
 								}
 							}
 							e.sendOutForRescheduling(&jIn)
+							e.sendOutForNextRunUpdate(&jIn)
 						}
 					} else {
 						// since we're not using LimitModeReschedule, but instead using LimitModeWait
@@ -217,12 +220,12 @@ func (e *executor) start() {
 						runnerSrc, ok := e.singletonRunners.Load(jIn.id)
 						if !ok {
 							runner.in = make(chan jobIn, defaultSingletonQueueBuffer)
-							if j.singletonLimitMode == LimitModeReschedule {
-								runner.rescheduleLimiter = make(chan struct{}, 1)
-							}
+							// the runner outlives Scheduler.Update, which can change
+							// the job's limit mode, so it is set up for both modes.
+							runner.rescheduleLimiter = make(chan struct{}, 1)
 							e.singletonRunners.Store(jIn.id, runner)
 							singletonJobsWg.Add(1)
-							go e.singletonModeRunner("singleton-"+jIn.id.String(), runner.in, singletonJobsWg, j.singletonLimitMode, runner.rescheduleLimiter)
+							go e.singletonModeRunner("singleton-"+jIn.id.String(), runner.in, singletonJobsWg, runner.rescheduleLimiter)
 						} else {
 							runner = runnerSrc.(*singletonRunner)
 						}
@@ -232,6 +235,7 @@ func (e *executor) start() {
 							// for a running job and reschedules if the channel is full.
 							select {
 							case runner.rescheduleLimiter <- struct{}{}:
+								jIn.holdsLimiter = true
 								runner.in <- jIn
 								// For intervalFromCompletion, skip rescheduling here - it will happen after job completes
 								if !j.intervalFromCompletion {
@@ -242,6 +246,7 @@ func (e *executor) start() {
 								// which means we just skip it here and do nothing
 								e.incrementJobCounter(*j, SingletonRescheduled)
 								e.sendOutForRescheduling(&jIn)
+								e.sendOutForNextRunUpdate(&jIn)
 								// Notify concurrency limit reached if monitor is configured
 								if e.scheduler != nil && e.scheduler.schedulerMonitor != nil {
 									e.scheduler.notifyConcurrencyLimitReached("singleton", e.scheduler.jobFromInternalJob(*j))
@@ -346,6 +351,7 @@ func (e *executor) limitModeRunner(name string, in chan jobIn, wg *waitGroupWith
 							case e.jobsOutForRescheduling <- j.id:
 							}
 						}
+						e.sendOutForNextRunUpdate(&jIn)
 						// remove the limiter block, as this particular job
 						// was a singleton already running, and we want to
 						// allow another job to be scheduled
@@ -386,7 +392,7 @@ func (e *executor) limitModeRunner(name string, in chan jobIn, wg *waitGroupWith
 // LimitModeReschedule drops overlapping ticks (job still executing);
 // LimitModeWait queues them up to the channel's buffer
 // (defaultSingletonQueueBuffer, see scheduler.go).
-func (e *executor) singletonModeRunner(name string, in chan jobIn, wg *waitGroupWithMutex, limitMode LimitMode, rescheduleLimiter chan struct{}) {
+func (e *executor) singletonModeRunner(name string, in chan jobIn, wg *waitGroupWithMutex, rescheduleLimiter chan struct{}) {
 	e.logger.Debug("gocron: singletonModeRunner starting", "name", name)
 	for {
 		select {
@@ -413,8 +419,10 @@ func (e *executor) singletonModeRunner(name string, in chan jobIn, wg *waitGroup
 				e.runJob(*j, jIn)
 			}
 
-			// remove the limiter block to allow another job to be scheduled
-			if limitMode == LimitModeReschedule {
+			// remove the limiter block to allow another job to be scheduled.
+			// Runs queued in LimitModeWait hold no block, and must not take
+			// the one of a run queued after an update to LimitModeReschedule.
+			if jIn.holdsLimiter {
 				<-rescheduleLimiter
 			}
 		case <-e.ctx.Done():
