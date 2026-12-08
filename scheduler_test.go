@@ -3819,6 +3819,35 @@ func TestScheduler_JobSchedule(t *testing.T) {
 func TestScheduler_WithStopDateTime_JobRemovedAfterStopTime(t *testing.T) {
 	defer verifyNoGoroutineLeaks(t)
 
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{"immediate start at stop time", time.Minute},
+		{"immediate start after stop time", 2 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := clockwork.NewFakeClock()
+			s := newTestScheduler(t, WithClock(clock))
+			var runs atomic.Uint32
+			_, err := s.NewJob(
+				DurationJob(time.Hour),
+				NewTask(func() { runs.Add(1) }),
+				WithStartAt(WithStartImmediately()),
+				WithStopAt(WithStopDateTime(clock.Now().Add(time.Minute))),
+				WithIntervalFromCompletion(),
+			)
+			require.NoError(t, err)
+
+			clock.Advance(tc.delay)
+			s.Start()
+
+			assert.Empty(t, s.Jobs())
+			require.NoError(t, s.Shutdown())
+			assert.Zero(t, runs.Load())
+		})
+	}
+
 	t.Run("job is removed from scheduler after stop time elapses", func(t *testing.T) {
 		monitor := newTestSchedulerMonitor()
 		s := newTestScheduler(t, WithSchedulerMonitor(monitor))
