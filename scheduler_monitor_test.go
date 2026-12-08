@@ -3,6 +3,7 @@ package gocron
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -207,12 +208,7 @@ func (t *testSchedulerMonitor) getConcurrencyLimitCalls() []string {
 }
 
 func hasConcurrencyLimitCall(monitor *testSchedulerMonitor, limitType string) bool {
-	for _, got := range monitor.getConcurrencyLimitCalls() {
-		if got == limitType {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(monitor.getConcurrencyLimitCalls(), limitType)
 }
 
 // func (t *testSchedulerMonitor) getJobRegCalls() []Job {
