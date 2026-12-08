@@ -928,6 +928,8 @@ type StartAtOption func(*internalJob, time.Time) error
 func WithStartImmediately() StartAtOption {
 	return func(j *internalJob, _ time.Time) error {
 		j.startImmediately = true
+		// replace a start time set by an earlier option, e.g. a global one
+		j.startTime = time.Time{}
 		return nil
 	}
 }
@@ -943,6 +945,8 @@ func WithStartDateTime(start time.Time) StartAtOption {
 			return ErrStartTimeLaterThanEndTime
 		}
 		j.startTime = start
+		// replace WithStartImmediately set by an earlier option, e.g. a global one
+		j.startImmediately = false
 		return nil
 	}
 }
@@ -963,6 +967,7 @@ func WithStartDateTimePast(start time.Time) StartAtOption {
 			return ErrStartTimeLaterThanEndTime
 		}
 		j.startTime = start
+		j.startImmediately = false
 		return nil
 	}
 }
