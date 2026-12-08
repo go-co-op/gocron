@@ -1626,6 +1626,131 @@ func TestScheduler_Singleton(t *testing.T) {
 	}
 }
 
+func TestScheduler_Singleton_UpdateLimitMode(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+	tests := []struct {
+		name    string
+		initial LimitMode
+		updated LimitMode
+	}{
+		{
+			"reschedule updated to wait",
+			LimitModeReschedule,
+			LimitModeWait,
+		},
+		{
+			"wait updated to reschedule",
+			LimitModeWait,
+			LimitModeReschedule,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jobRanCh := make(chan struct{}, 1000)
+			task := NewTask(func() {
+				jobRanCh <- struct{}{}
+			})
+
+			s := newTestScheduler(t)
+
+			j, err := s.NewJob(
+				DurationJob(10*time.Millisecond),
+				task,
+				WithSingletonMode(tt.initial),
+			)
+			require.NoError(t, err)
+
+			s.Start()
+
+			select {
+			case <-jobRanCh:
+			case <-time.After(time.Second):
+				t.Fatalf("timed out waiting for the job to run before the update")
+			}
+
+			_, err = s.Update(
+				j.ID(),
+				DurationJob(10*time.Millisecond),
+				task,
+				WithSingletonMode(tt.updated),
+			)
+			require.NoError(t, err)
+
+			// more runs than could have been buffered before the update
+			for runCount := 0; runCount < 5; runCount++ {
+				select {
+				case <-jobRanCh:
+				case <-time.After(time.Second):
+					t.Fatalf("job stopped running after the update, runs seen: %d", runCount)
+				}
+			}
+
+			require.NoError(t, s.Shutdown())
+		})
+	}
+}
+
+// A run queued in wait mode must not free the limiter block taken by a run
+// queued after the update to reschedule mode.
+func TestScheduler_Singleton_UpdateWaitToReschedule_QueuedRuns(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	var runs atomic.Int32
+	started := make(chan struct{}, 10)
+	release := make(chan struct{}, 10)
+	task := NewTask(func() {
+		runs.Add(1)
+		started <- struct{}{}
+		<-release
+	})
+	waitStarted := func() {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for a run to start")
+		}
+	}
+	// lets the executor take in a requested run before the next step.
+	settle := func() { time.Sleep(50 * time.Millisecond) }
+
+	s := newTestScheduler(t)
+	j, err := s.NewJob(
+		DurationJob(time.Hour),
+		task,
+		WithSingletonMode(LimitModeWait),
+		WithStartAt(WithStartImmediately()),
+	)
+	require.NoError(t, err)
+	s.Start()
+	waitStarted() // run 1 blocks
+
+	require.NoError(t, j.RunNow()) // run 2 queued in wait mode
+	settle()
+
+	j, err = s.Update(j.ID(), DurationJob(time.Hour), task, WithSingletonMode(LimitModeReschedule))
+	require.NoError(t, err)
+
+	require.NoError(t, j.RunNow()) // run 3 takes the limiter block
+	settle()
+
+	release <- struct{}{} // run 1 ends
+	waitStarted()         // run 2 blocks
+
+	require.NoError(t, j.RunNow()) // skipped: run 3 still holds the block
+	settle()
+
+	for i := 0; i < 5; i++ {
+		release <- struct{}{}
+	}
+	waitStarted() // run 3
+	settle()
+	assert.Equal(t, int32(3), runs.Load())
+
+	require.NoError(t, s.Shutdown())
+}
+
 func TestScheduler_LimitMode(t *testing.T) {
 	defer verifyNoGoroutineLeaks(t)
 	tests := []struct {
@@ -1694,6 +1819,59 @@ func TestScheduler_LimitMode(t *testing.T) {
 
 			assert.GreaterOrEqual(t, stop.Sub(start), tt.expectedMin)
 			assert.LessOrEqual(t, stop.Sub(start), tt.expectedMax)
+		})
+	}
+}
+
+func TestScheduler_LimitMode_StopAndStart(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+	tests := []struct {
+		name      string
+		limitMode LimitMode
+	}{
+		{
+			"limit mode reschedule",
+			LimitModeReschedule,
+		},
+		{
+			"limit mode wait",
+			LimitModeWait,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestScheduler(t,
+				WithLimitConcurrentJobs(1, tt.limitMode),
+			)
+
+			jobRanCh := make(chan struct{}, 1000)
+
+			_, err := s.NewJob(
+				DurationJob(time.Millisecond),
+				NewTask(func() {
+					jobRanCh <- struct{}{}
+				}),
+				WithStartAt(WithStartImmediately()),
+			)
+			require.NoError(t, err)
+
+			// the job must run after every start, which under the race
+			// detector also checks the executor's state across restarts.
+			for i := 0; i < 3; i++ {
+				s.Start()
+				select {
+				case <-jobRanCh:
+				case <-time.After(time.Second):
+					t.Fatalf("timed out waiting for the job to run after start %d", i+1)
+				}
+				require.NoError(t, s.StopJobs())
+				// drop the runs of this start, so the next one has to run again.
+				for len(jobRanCh) > 0 {
+					<-jobRanCh
+				}
+			}
+			require.NoError(t, s.Shutdown())
 		})
 	}
 }
@@ -3919,6 +4097,54 @@ func TestScheduler_WithGlobalJobOptions_MultipleCallsAppend(t *testing.T) {
 	require.Equal(t, "shared-name", j.Name())
 
 	require.NoError(t, s.Shutdown())
+}
+
+func TestScheduler_WithGlobalJobOptions_JobStartAtOverridesGlobal(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	now := time.Date(2024, time.January, 1, 9, 0, 0, 0, time.UTC)
+
+	t.Run("start date time overrides global start immediately", func(t *testing.T) {
+		s := newTestScheduler(t,
+			WithClock(clockwork.NewFakeClockAt(now)),
+			WithLocation(time.UTC),
+			WithGlobalJobOptions(WithStartAt(WithStartImmediately())),
+		)
+
+		startAt := now.Add(10 * time.Minute)
+		j, err := s.NewJob(
+			DurationJob(time.Hour),
+			NewTask(func() {}),
+			WithStartAt(WithStartDateTime(startAt)),
+		)
+		require.NoError(t, err)
+
+		s.Start()
+
+		nextRun, err := j.NextRun()
+		require.NoError(t, err)
+		assert.Equal(t, startAt, nextRun)
+
+		require.NoError(t, s.Shutdown())
+	})
+
+	t.Run("start immediately overrides global start date time", func(t *testing.T) {
+		s := newTestScheduler(t,
+			WithClock(clockwork.NewFakeClockAt(now)),
+			WithLocation(time.UTC),
+			WithGlobalJobOptions(WithStartAt(WithStartDateTime(now.Add(2*time.Hour)))),
+		)
+
+		_, err := s.NewJob(
+			DurationJob(time.Hour),
+			NewTask(func() {}),
+			WithStartAt(WithStartImmediately()),
+			WithStopAt(WithStopDateTime(now.Add(time.Hour))),
+		)
+		require.NoError(t, err)
+
+		require.NoError(t, s.Shutdown())
+	})
 }
 
 // TestScheduler_WithLimitedRuns_SkippedRunsDoNotConsumeBudget asserts
