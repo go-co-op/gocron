@@ -3,6 +3,7 @@ package gocron
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -194,6 +195,20 @@ func (t *testSchedulerMonitor) getJobCompletedCount() int64 {
 
 func (t *testSchedulerMonitor) getJobFailedCount() int64 {
 	return t.jobFailedCount.Load()
+}
+
+func (t *testSchedulerMonitor) getConcurrencyLimitCount() int64 {
+	return t.concurrencyLimitCount.Load()
+}
+
+func (t *testSchedulerMonitor) getConcurrencyLimitCalls() []string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return append([]string{}, t.concurrencyLimitCalls...)
+}
+
+func hasConcurrencyLimitCall(monitor *testSchedulerMonitor, limitType string) bool {
+	return slices.Contains(monitor.getConcurrencyLimitCalls(), limitType)
 }
 
 // func (t *testSchedulerMonitor) getJobRegCalls() []Job {
@@ -534,6 +549,80 @@ func (m *completionUpdateMonitor) JobCompleted(job Job) {
 		}
 	}
 	m.observed <- errors.New("completion timing update was not observed")
+}
+
+func TestSchedulerMonitor_ConcurrencyLimitReached(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	tests := []struct {
+		name             string
+		schedulerOptions []SchedulerOption
+		jobOptions       []JobOption
+		wantLimitType    string
+	}{
+		{
+			name:          "singleton reschedule",
+			jobOptions:    []JobOption{WithSingletonMode(LimitModeReschedule)},
+			wantLimitType: "singleton",
+		},
+		{
+			name:             "limit reschedule",
+			schedulerOptions: []SchedulerOption{WithLimitConcurrentJobs(1, LimitModeReschedule)},
+			wantLimitType:    "limit",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			monitor := newTestSchedulerMonitor()
+			schedulerOptions := append([]SchedulerOption{WithSchedulerMonitor(monitor)}, tt.schedulerOptions...)
+			s := newTestScheduler(t, schedulerOptions...)
+
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblockJobs := func() { releaseOnce.Do(func() { close(release) }) }
+
+			// guarantee the blocked task is released and the scheduler
+			// shut down on any failure path; safe to repeat at success.
+			defer func() {
+				unblockJobs()
+				_ = s.Shutdown()
+			}()
+
+			jobOptions := append([]JobOption{WithStartAt(WithStartImmediately())}, tt.jobOptions...)
+			_, err := s.NewJob(
+				DurationJob(20*time.Millisecond),
+				NewTask(func() {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					<-release
+				}),
+				jobOptions...,
+			)
+			require.NoError(t, err)
+
+			s.Start()
+
+			// wait for the first run to start and hold the limit
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for first run to start")
+			}
+
+			require.Eventually(t, func() bool {
+				return hasConcurrencyLimitCall(monitor, tt.wantLimitType)
+			}, time.Second, time.Millisecond, "no ConcurrencyLimitReached call with type %q", tt.wantLimitType)
+
+			unblockJobs()
+			require.NoError(t, s.Shutdown())
+
+			assert.Positive(t, monitor.getConcurrencyLimitCount(), "ConcurrencyLimitReached should have been called")
+		})
+	}
 }
 
 func TestScheduler_LimitedRunsAfterCompletionUpdate(t *testing.T) {
