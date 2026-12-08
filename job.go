@@ -67,6 +67,9 @@ type internalJob struct {
 	lastRun            time.Time
 	lastRunStartedAt   time.Time
 	lastRunCompletedAt time.Time
+	// running counts runs that have started and not yet completed;
+	// runs can overlap when the job is not in singleton mode.
+	running            uint
 	function           any
 	parameters         []any
 	timer              clockwork.Timer
@@ -1771,10 +1774,7 @@ func (j job) IsRunning() (bool, error) {
 	if ij == nil || ij.id == uuid.Nil {
 		return false, ErrJobNotFound
 	}
-	if ij.lastRunStartedAt.IsZero() {
-		return false, nil
-	}
-	return ij.lastRunStartedAt.After(ij.lastRunCompletedAt), nil
+	return ij.running > 0, nil
 }
 
 func (j job) LastRun() (time.Time, error) {
