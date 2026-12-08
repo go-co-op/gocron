@@ -56,8 +56,14 @@ func main() {
 
 Pass `nil` to `New` to register with `prometheus.DefaultRegisterer`.
 Registration panics (via `MustRegister`) if any of the metric names are
-already registered on the registry; use a dedicated registry or share a
-single `Monitor`.
+already registered on the registry; use a dedicated registry, or share a
+single `Monitor`. One `Monitor` per scheduler (with its own registry) is
+the cleanest setup. **Do not share one `Monitor` across scheduler
+instances if you rely on `gocron_scheduler_running`.** Shared per-job
+and scheduler-lifecycle series are aggregated across emitters; but
+`gocron_scheduler_running` reports whether *this* scheduler is running,
+and `SchedulerMonitor` events don't identify which scheduler emitted
+them.
 
 ## Metrics
 
@@ -71,7 +77,7 @@ registered name (or, when unset, the default function name).
 | `gocron_scheduler_started_total` | counter | `SchedulerStarted` calls |
 | `gocron_scheduler_stopped_total` | counter | scheduler main loop stopped |
 | `gocron_scheduler_shutdowns_total` | counter | successful shutdowns |
-| `gocron_scheduler_running` | gauge | 1 while running, 0 otherwise |
+| `gocron_scheduler_running` | gauge | 1 while running, 0 otherwise; per-monitor, not an aggregate across schedulers |
 
 ### Jobs
 
@@ -93,8 +99,8 @@ registered name (or, when unset, the default function name).
 - Error rate: `rate(gocron_job_failed_total[5m]) / (rate(gocron_job_completed_total[5m]) + rate(gocron_job_failed_total[5m]))`
 - Average execution time: `rate(gocron_job_execution_seconds_sum[5m]) / rate(gocron_job_execution_seconds_count[5m])`
 - Active jobs: `gocron_jobs_registered_total - gocron_jobs_unregistered_total` (per `job`)
-- Currently running: `gocron_jobs_running`
-- Current queue depth: `gocron_job_starts_total - (gocron_job_completed_total + gocron_job_failed_total)` (approximates; runs rejected at dispatch never start)
+- Currently running: `gocron_jobs_running`. `gocron_job_starts_total - (gocron_job_completed_total + gocron_job_failed_total)` measures *in-progress* runs too, but `gocron_jobs_running` is simpler; **`JobStarted` fires when a run starts, not when it is queued, so this cannot measure backlog.**
+- Queue depth (runs waiting for a slot in `WithLimitConcurrentJobs(..., LimitModeWait)`): not exposed by `SchedulerMonitor`; poll `Scheduler.JobsWaitingInQueue()` separately.
 
 ## Cardinality note
 

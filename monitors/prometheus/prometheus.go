@@ -19,7 +19,9 @@ var _ gocron.SchedulerMonitor = (*Monitor)(nil)
 //
 //   - gocron_scheduler_started_total / gocron_scheduler_stopped_total /
 //     gocron_scheduler_shutdowns_total (counters)
-//   - gocron_scheduler_running (gauge)
+//   - gocron_scheduler_running (gauge; 1 while this scheduler is
+//     running, 0 otherwise; per-Monitor, not an aggregate across
+//     schedulers)
 //   - gocron_jobs_registered_total{job} / gocron_jobs_unregistered_total{job}
 //   - gocron_job_starts_total{job} / gocron_job_running_events_total{job} /
 //     gocron_job_completed_total{job} / gocron_job_failed_total{job} (counters)
@@ -61,7 +63,10 @@ type Monitor struct {
 // New panics if any collector cannot be registered (for example,
 // because a collector with the same metric name is already registered
 // on reg). Use a dedicated prometheus.Registry to isolate scrape
-// endpoints, or share one registry per process.
+// endpoints. Register at most one Monitor per registry. Share one
+// Monitor across schedulers only if aggregate metrics are acceptable;
+// scheduler_running is per-monitor and cannot identify which scheduler
+// emitted an event.
 func New(reg prometheus.Registerer) *Monitor {
 	if reg == nil {
 		reg = prometheus.DefaultRegisterer
@@ -90,7 +95,7 @@ func New(reg prometheus.Registerer) *Monitor {
 		schedulerRunning: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "scheduler_running",
-			Help:      "Whether the scheduler is currently running (1) or not (0).",
+			Help:      "Whether this scheduler is currently running (1) or not (0). Per-monitor; not an aggregate across schedulers.",
 		}),
 		jobsRegistered: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
@@ -165,6 +170,11 @@ func New(reg prometheus.Registerer) *Monitor {
 		reg.MustRegister(collector)
 	}
 
+	// create zero-valued series for the concurrency limit types gocron emits,
+	// so queries return series before any limit is hit
+	m.concurrencyLimit.WithLabelValues("singleton")
+	m.concurrencyLimit.WithLabelValues("limit")
+
 	return m
 }
 
@@ -193,9 +203,20 @@ func (m *Monitor) SchedulerShutdown() {
 	m.schedulerRunning.Set(0)
 }
 
-// JobRegistered implements gocron.SchedulerMonitor.
+// JobRegistered implements gocron.SchedulerMonitor. All per-job metrics
+// are created as zero-valued series so queries return series before any
+// event has occurred for the job.
 func (m *Monitor) JobRegistered(job gocron.Job) {
-	m.jobsRegistered.WithLabelValues(jobName(job)).Inc()
+	name := jobName(job)
+	m.jobsRegistered.WithLabelValues(name).Inc()
+	m.jobsUnregistered.WithLabelValues(name)
+	m.jobStarts.WithLabelValues(name)
+	m.jobRunningEvents.WithLabelValues(name)
+	m.jobCompleted.WithLabelValues(name)
+	m.jobFailed.WithLabelValues(name)
+	m.jobsRunning.WithLabelValues(name)
+	m.jobExecutionTime.WithLabelValues(name)
+	m.jobSchedulingDelay.WithLabelValues(name)
 }
 
 // JobUnregistered implements gocron.SchedulerMonitor.

@@ -112,6 +112,7 @@ func TestMonitor_SchedulerLifecycle(t *testing.T) {
 	assert.Equal(t, float64(0), gaugeValue(t, reg, "gocron_scheduler_running", nil))
 
 	m.SchedulerStarted()
+	m.SchedulerStopped()
 	m.SchedulerShutdown()
 	assert.Equal(t, float64(2), counterValue(t, reg, "gocron_scheduler_started_total", nil))
 	assert.Equal(t, float64(1), counterValue(t, reg, "gocron_scheduler_shutdowns_total", nil))
@@ -129,6 +130,48 @@ func TestMonitor_JobRegistration(t *testing.T) {
 
 	m.JobUnregistered(job)
 	assert.Equal(t, float64(1), counterValue(t, reg, "gocron_jobs_unregistered_total", map[string]string{"job": "cleanup"}))
+}
+
+func TestMonitor_JobRegisteredInitializesPerJobMetrics(t *testing.T) {
+	reg := clientprometheus.NewRegistry()
+	m := prommon.New(reg)
+
+	job := fakeJob{name: "fresh"}
+	m.JobRegistered(job)
+
+	labels := map[string]string{"job": "fresh"}
+
+	// every per-job series exists; all are zero except jobs_registered_total
+	assert.Equal(t, float64(1), counterValue(t, reg, "gocron_jobs_registered_total", labels))
+
+	for _, name := range []string{
+		"gocron_jobs_unregistered_total",
+		"gocron_job_starts_total",
+		"gocron_job_running_events_total",
+		"gocron_job_completed_total",
+		"gocron_job_failed_total",
+	} {
+		assert.Equal(t, float64(0), counterValue(t, reg, name, labels), name)
+	}
+
+	assert.Equal(t, float64(0), gaugeValue(t, reg, "gocron_jobs_running", labels))
+
+	for _, name := range []string{
+		"gocron_job_execution_seconds",
+		"gocron_job_scheduling_delay_seconds",
+	} {
+		count, sum := histogramCountAndSum(t, reg, name, labels)
+		assert.Zero(t, count, name)
+		assert.Zero(t, sum, name)
+	}
+}
+
+func TestMonitor_ConcurrencyLimitSeriesInitialized(t *testing.T) {
+	reg := clientprometheus.NewRegistry()
+	prommon.New(reg)
+
+	assert.Equal(t, float64(0), counterValue(t, reg, "gocron_concurrency_limit_reached_total", map[string]string{"limit_type": "singleton"}))
+	assert.Equal(t, float64(0), counterValue(t, reg, "gocron_concurrency_limit_reached_total", map[string]string{"limit_type": "limit"}))
 }
 
 func TestMonitor_JobRunOutcomes(t *testing.T) {
