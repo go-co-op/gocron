@@ -1466,12 +1466,13 @@ type dailyJob struct {
 
 func (d dailyJob) next(lastRun time.Time) time.Time {
 	lastRun = inLocation(lastRun, d.location)
-	next := d.nextDay(lastRun, 0)
+	date := runDate(lastRun, d.atTimes, d.daylightSavingsTimePolicy, nil)
+	next := d.nextDay(lastRun, date, 0)
 	if !next.IsZero() {
 		return next
 	}
 	dayOffset := int(d.interval)
-	next = d.nextDay(lastRun, dayOffset)
+	next = d.nextDay(lastRun, date, dayOffset)
 	if !next.IsZero() {
 		return next
 	}
@@ -1482,17 +1483,37 @@ func (d dailyJob) next(lastRun time.Time) time.Time {
 	if d.daylightSavingsTimePolicy == DaylightSavingsTimeSkip {
 		for next.IsZero() {
 			dayOffset += int(d.interval)
-			next = d.nextDay(lastRun, dayOffset)
+			next = d.nextDay(lastRun, date, dayOffset)
 		}
 	}
 
 	return next
 }
 
-func (d dailyJob) nextDay(lastRun time.Time, dayOffset int) time.Time {
+func (d dailyJob) nextDay(lastRun, date time.Time, dayOffset int) time.Time {
+	return nextAtTime(lastRun, date.AddDate(0, 0, dayOffset), d.atTimes, d.daylightSavingsTimePolicy)
+}
+
+// runDate returns the UTC date of the day that the run at lastRun belongs to.
+// That is the date of lastRun, unless lastRun is a run of the day before that
+// a Daylight Saving Time gap at the end of that day moved past midnight. For
+// example, America/Nuuk skips from 23:00 to midnight, so with
+// DaylightSavingsTimeRunAfterTransition a 23:30 run of that day runs at 00:30
+// the next day, and the interval must still count from the day before.
+// When weekdays is not nil, only a day on one of them can have such a run.
+func runDate(lastRun time.Time, atTimes []time.Time, policy DaylightSavingsTimePolicy, weekdays []time.Weekday) time.Time {
 	// Keep the calendar date independent of local midnight, which may not exist.
-	date := time.Date(lastRun.Year(), lastRun.Month(), lastRun.Day()+dayOffset, 0, 0, 0, 0, time.UTC)
-	return nextAtTime(lastRun, date, d.atTimes, d.daylightSavingsTimePolicy)
+	date := time.Date(lastRun.Year(), lastRun.Month(), lastRun.Day(), 0, 0, 0, 0, time.UTC)
+	dayBefore := date.AddDate(0, 0, -1)
+	if weekdays != nil && !slices.Contains(weekdays, dayBefore.Weekday()) {
+		return date
+	}
+	justBefore := lastRun.Add(-time.Nanosecond)
+	if !nextAtTime(justBefore, date, atTimes, policy).Equal(lastRun) &&
+		nextAtTime(justBefore, dayBefore, atTimes, policy).Equal(lastRun) {
+		return dayBefore
+	}
+	return date
 }
 
 func nextAtTime(lastRun, date time.Time, atTimes []time.Time, policy DaylightSavingsTimePolicy) time.Time {
@@ -1542,13 +1563,15 @@ type weeklyJob struct {
 
 func (w weeklyJob) next(lastRun time.Time) time.Time {
 	lastRun = inLocation(lastRun, w.location)
-	next := w.nextWeekDayAtTime(lastRun, 0)
+	// A local midnight transition must not change the interval's starting weekday.
+	date := runDate(lastRun, w.atTimes, w.daylightSavingsTimePolicy, w.daysOfWeek)
+	next := w.nextWeekDayAtTime(lastRun, date, 0)
 	if !next.IsZero() {
 		return next
 	}
 
-	dayOffset := int(w.interval*7) - int(lastRun.Weekday())
-	next = w.nextWeekDayAtTime(lastRun, dayOffset)
+	dayOffset := int(w.interval*7) - int(date.Weekday())
+	next = w.nextWeekDayAtTime(lastRun, date, dayOffset)
 	if !next.IsZero() {
 		return next
 	}
@@ -1558,16 +1581,15 @@ func (w weeklyJob) next(lastRun time.Time) time.Time {
 	if w.daylightSavingsTimePolicy == DaylightSavingsTimeSkip {
 		for next.IsZero() {
 			dayOffset += int(w.interval * 7)
-			next = w.nextWeekDayAtTime(lastRun, dayOffset)
+			next = w.nextWeekDayAtTime(lastRun, date, dayOffset)
 		}
 	}
 
 	return next
 }
 
-func (w weeklyJob) nextWeekDayAtTime(lastRun time.Time, dayOffset int) time.Time {
-	// A local midnight transition must not change the interval's starting weekday.
-	date := time.Date(lastRun.Year(), lastRun.Month(), lastRun.Day()+dayOffset, 0, 0, 0, 0, time.UTC)
+func (w weeklyJob) nextWeekDayAtTime(lastRun, date time.Time, dayOffset int) time.Time {
+	date = date.AddDate(0, 0, dayOffset)
 	for _, wd := range w.daysOfWeek {
 		// checking if we're on the same day or later in the same week
 		if wd >= date.Weekday() {

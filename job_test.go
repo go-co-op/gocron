@@ -406,6 +406,10 @@ func TestDaylightSavingsTimePolicy_MultipleAtTimes(t *testing.T) {
 func TestDaylightSavingsTimePolicy_DailyJob(t *testing.T) {
 	americaNewYork, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
+	// America/Nuuk springs forward from 23:00 on Saturday, March 27, 2027
+	// to midnight, so 23:30 on that day runs at 00:30 on March 28.
+	americaNuuk, err := time.LoadLocation("America/Nuuk")
+	require.NoError(t, err)
 
 	tests := []struct {
 		name                      string
@@ -462,6 +466,18 @@ func TestDaylightSavingsTimePolicy_DailyJob(t *testing.T) {
 			time.Date(2026, 3, 10, 2, 30, 0, 0, americaNewYork),
 		},
 		{
+			// The run of March 27 was moved past midnight by the gap. It still
+			// belongs to March 27, so with interval=2 the next run is March 29.
+			"run after transition - run moved past midnight keeps the interval",
+			2,
+			[]time.Time{
+				time.Date(0, 0, 0, 23, 30, 0, 0, americaNuuk),
+			},
+			DaylightSavingsTimeRunAfterTransition,
+			time.Date(2027, 3, 28, 0, 30, 0, 0, americaNuuk),
+			time.Date(2027, 3, 29, 23, 30, 0, 0, americaNuuk),
+		},
+		{
 			// Normal day with DaylightSavingsTimeSkip - no change
 			"skip - normal day unchanged",
 			1,
@@ -490,6 +506,10 @@ func TestDaylightSavingsTimePolicy_DailyJob(t *testing.T) {
 
 func TestDaylightSavingsTimePolicy_WeeklyJob(t *testing.T) {
 	americaNewYork, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	// America/Nuuk springs forward from 23:00 on Saturday, March 27, 2027
+	// to midnight, so 23:30 on that day runs at 00:30 on Sunday, March 28.
+	americaNuuk, err := time.LoadLocation("America/Nuuk")
 	require.NoError(t, err)
 
 	// March 8, 2026 is a Sunday - Daylight Saving Time spring-forward day
@@ -550,6 +570,20 @@ func TestDaylightSavingsTimePolicy_WeeklyJob(t *testing.T) {
 			DaylightSavingsTimeSkip,
 			time.Date(2026, 6, 14, 2, 30, 0, 0, americaNewYork),
 			time.Date(2026, 6, 21, 2, 30, 0, 0, americaNewYork),
+		},
+		{
+			// The Saturday run was moved past midnight into the next week. It
+			// still belongs to its Saturday, so with interval=2 the next run
+			// is two weeks after it, on April 10.
+			"run after transition - run moved past midnight keeps the interval",
+			2,
+			[]time.Weekday{time.Saturday},
+			[]time.Time{
+				time.Date(0, 0, 0, 23, 30, 0, 0, americaNuuk),
+			},
+			DaylightSavingsTimeRunAfterTransition,
+			time.Date(2027, 3, 28, 0, 30, 0, 0, americaNuuk),
+			time.Date(2027, 4, 10, 23, 30, 0, 0, americaNuuk),
 		},
 	}
 
