@@ -799,9 +799,9 @@ func (s *scheduler) dispatchJobRun(id uuid.UUID, scheduleGen uint64) {
 // differ only in their store/remove bookkeeping.
 func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 	next := j.startTime
-	if j.startImmediately {
+	fireNow := j.startImmediately
+	if fireNow {
 		next = s.now()
-		s.dispatchJobRun(j.id, j.scheduleGen)
 	} else {
 		if next.IsZero() {
 			next = j.next(s.now())
@@ -817,20 +817,17 @@ func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 			case firstRunDrop:
 				return j, true
 			case firstRunFireNow:
-				if !j.stopTime.IsZero() && !next.Before(j.stopTime) {
-					return j, true
-				}
-				s.dispatchJobRun(j.id, j.scheduleGen)
-				j.startTime = next
-				j.nextScheduled = insertNextScheduled(j.nextScheduled, next)
-				return j, false
+				fireNow = true
 			}
 		}
+	}
 
-		if !j.stopTime.IsZero() && !next.Before(j.stopTime) {
-			return j, true
-		}
-
+	if !j.stopTime.IsZero() && !next.Before(j.stopTime) {
+		return j, true
+	}
+	if fireNow {
+		s.dispatchJobRun(j.id, j.scheduleGen)
+	} else {
 		id := j.id
 		gen := j.scheduleGen
 		j.timer = s.exec.clock.AfterFunc(next.Sub(s.now()), func() {

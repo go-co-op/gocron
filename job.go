@@ -463,6 +463,11 @@ func (w weeklyJobDefinition) setup(j *internalJob, location *time.Location, _ ti
 	}
 
 	daysOfTheWeek := slices.Clone(w.daysOfTheWeek())
+	for _, day := range daysOfTheWeek {
+		if day < time.Sunday || day > time.Saturday {
+			return ErrWeeklyJobDaysOfTheWeek
+		}
+	}
 	slices.Sort(daysOfTheWeek)
 	ws.daysOfWeek = daysOfTheWeek
 
@@ -925,6 +930,9 @@ type StartAtOption func(*internalJob, time.Time) error
 func WithStartImmediately() StartAtOption {
 	return func(j *internalJob, _ time.Time) error {
 		j.startImmediately = true
+		// replace a start time set by an earlier option, e.g. a global one
+		j.startTime = time.Time{}
+		j.configuredStartTime = time.Time{}
 		return nil
 	}
 }
@@ -941,6 +949,8 @@ func WithStartDateTime(start time.Time) StartAtOption {
 		}
 		j.startTime = start
 		j.configuredStartTime = start
+		// replace WithStartImmediately set by an earlier option, e.g. a global one
+		j.startImmediately = false
 		return nil
 	}
 }
@@ -962,6 +972,7 @@ func WithStartDateTimePast(start time.Time) StartAtOption {
 		}
 		j.startTime = start
 		j.configuredStartTime = start
+		j.startImmediately = false
 		return nil
 	}
 }
@@ -1409,21 +1420,31 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 	// on the same calendar day.  Because cron.Next always advances at
 	// least one second in absolute time, identical wall-clock date+time
 	// can only happen during a Daylight Saving Time fall-back.  Skip ahead when detected.
-	if lastRun.Year() == next.Year() &&
-		lastRun.Month() == next.Month() &&
-		lastRun.Day() == next.Day() &&
-		lastRun.Hour() == next.Hour() &&
-		lastRun.Minute() == next.Minute() &&
-		lastRun.Second() == next.Second() {
+	// The wall clocks are read in the time zone the crontab is evaluated in,
+	// which a TZ=/CRON_TZ= prefix can make differ from the scheduler's location.
+	// A custom Cron keeps the comparison of the times as it returned them.
+	lastWall, nextWall := lastRun, next
+	if cronImpl, ok := j.cronSchedule.(*defaultCron); ok {
+		if spec, ok := cronImpl.cronSchedule.(*cron.SpecSchedule); ok && spec.Location != time.Local {
+			lastWall, nextWall = lastRun.In(spec.Location), next.In(spec.Location)
+		}
+	}
+	if lastWall.Year() == nextWall.Year() &&
+		lastWall.Month() == nextWall.Month() &&
+		lastWall.Day() == nextWall.Day() &&
+		lastWall.Hour() == nextWall.Hour() &&
+		lastWall.Minute() == nextWall.Minute() &&
+		lastWall.Second() == nextWall.Second() {
 		return j.cronSchedule.Next(next)
 	}
 
 	// Handle Daylight Saving Time spring-forward with RunAfterTransition policy:
 	// The cron library skips non-existent times during a Daylight Saving Time gap.
-	// When the policy is DaylightSavingsTimeRunAfterTransition, check for intermediate
-	// days between lastRun and next where the target wall-clock time falls in a
-	// Daylight Saving Time gap. If found, return the clock-adjusted (normalized)
-	// time for that day instead of skipping, but only if the expression permits it.
+	// When the policy is DaylightSavingsTimeRunAfterTransition, check the days from
+	// lastRun's day (the gap may still be ahead on it) up to next for one where the
+	// target wall-clock time falls in a Daylight Saving Time gap. If found, return the
+	// clock-adjusted (normalized) time for that day instead of skipping, but only if
+	// the expression permits it.
 	if j.daylightSavingsTimePolicy == DaylightSavingsTimeRunAfterTransition {
 		// Next alone cannot tell us whether a custom cron intended to run on an
 		// intermediate date. Only adjust parsed, calendar-based default schedules.
@@ -1445,7 +1466,7 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 		// and OR semantics, to the parser's schedule without mutating shared state.
 		wallSchedule := *spec
 		wallSchedule.Location = time.UTC
-		for day := lastRun.In(loc).AddDate(0, 0, 1); day.Before(next); day = day.AddDate(0, 0, 1) {
+		for day := lastRun.In(loc); day.Before(next); day = day.AddDate(0, 0, 1) {
 			candidate := time.Date(day.Year(), day.Month(), day.Day(),
 				nextLocal.Hour(), nextLocal.Minute(), nextLocal.Second(), 0, loc)
 			if candidate.Hour() != nextLocal.Hour() || candidate.Minute() != nextLocal.Minute() || candidate.Second() != nextLocal.Second() {
@@ -1553,7 +1574,7 @@ func nextAtTime(lastRun, date time.Time, atTimes []time.Time, policy DaylightSav
 	for i, at := range atTimes {
 		hour, minute, second := at.Clock()
 		candidate := time.Date(year, month, day, hour, minute, second, 0, lastRun.Location())
-		if candidate.Hour() != hour || candidate.Minute() != minute || candidate.Second() != second {
+		if candidate.Day() != day || candidate.Hour() != hour || candidate.Minute() != minute || candidate.Second() != second {
 			var ok bool
 			if candidate, ok = daylightSavingsTimeGapAdjust(candidate, day, at, policy); !ok {
 				continue
