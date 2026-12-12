@@ -5894,3 +5894,151 @@ func TestScheduler_Update_ConcurrentChangeLocation(t *testing.T) {
 		assert.Equal(t, newYork.String(), next.Location().String())
 	})
 }
+
+func TestScheduler_ChangeLocation_PreservesCalendarInterval(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	at := NewAtTimes(NewAtTime(9, 0, 0))
+	start := time.Date(2026, time.January, 5, 6, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name            string
+		def             JobDefinition
+		change, pending time.Time
+	}{
+		{"daily", DailyJob(2, at), start.AddDate(0, 0, 1), start.AddDate(0, 0, 2)},
+		{"weekly", WeeklyJob(2, NewWeekdays(time.Monday), at), start.AddDate(0, 0, 10), start.AddDate(0, 0, 14)},
+		{"monthly", MonthlyJob(2, NewDaysOfTheMonth(5), at), start.AddDate(0, 1, 10), start.AddDate(0, 2, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := clockwork.NewFakeClockAt(start)
+			s := newTestScheduler(t, WithClock(clock), WithLocation(time.UTC))
+			defer func() { require.NoError(t, s.Shutdown()) }()
+			j, err := s.NewJob(tc.def, NewTask(func() {}))
+			require.NoError(t, err)
+			s.Start()
+			clock.Advance(3 * time.Hour)
+			require.Eventually(t, func() bool {
+				next, err := j.NextRun()
+				return err == nil && next.Equal(tc.pending.Add(3*time.Hour))
+			}, time.Second, time.Millisecond)
+			clock.Advance(tc.change.Sub(clock.Now()))
+			require.NoError(t, s.ChangeLocation(ny))
+			next, err := j.NextRun()
+			require.NoError(t, err)
+			want := time.Date(tc.pending.Year(), tc.pending.Month(), tc.pending.Day(), 9, 0, 0, 0, ny)
+			assert.Equal(t, want, next)
+		})
+	}
+}
+
+func TestScheduler_ChangeLocation_PendingDateAlreadyPassed(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	// Saturday, January 31 in UTC is already Sunday, February 1 in Tokyo.
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	require.NoError(t, err)
+	at := NewAtTimes(NewAtTime(23, 30, 0))
+	for _, tc := range []struct {
+		name string
+		def  JobDefinition
+		want time.Time
+	}{
+		{"daily", DailyJob(2, at), time.Date(2026, time.February, 2, 23, 30, 0, 0, tokyo)},
+		{"weekly", WeeklyJob(2, NewWeekdays(time.Saturday), at), time.Date(2026, time.February, 14, 23, 30, 0, 0, tokyo)},
+		{"monthly", MonthlyJob(2, NewDaysOfTheMonth(-1), at), time.Date(2026, time.March, 31, 23, 30, 0, 0, tokyo)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := clockwork.NewFakeClockAt(time.Date(2026, time.January, 31, 23, 0, 0, 0, time.UTC))
+			s := newTestScheduler(t, WithClock(clock), WithLocation(time.UTC))
+			defer func() { require.NoError(t, s.Shutdown()) }()
+			j, err := s.NewJob(tc.def, NewTask(func() {}))
+			require.NoError(t, err)
+			s.Start()
+			require.NoError(t, s.ChangeLocation(tokyo))
+			next, err := j.NextRun()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, next)
+		})
+	}
+}
+
+func TestScheduler_ChangeLocation_WaitsForCompletion(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	for _, limit := range []uint{1, 2} {
+		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
+			clock := clockwork.NewFakeClockAt(time.Date(2026, time.January, 5, 6, 0, 0, 0, time.UTC))
+			s := newTestScheduler(t, WithClock(clock), WithLocation(time.UTC))
+			defer func() { require.NoError(t, s.Shutdown()) }()
+			started := make(chan struct{}, 2)
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			j, err := s.NewJob(DailyJob(1, NewAtTimes(NewAtTime(9, 0, 0))), NewTask(func() {
+				started <- struct{}{}
+				<-release
+			}), WithIntervalFromCompletion(), WithLimitedRuns(limit))
+			require.NoError(t, err)
+			s.Start()
+			clock.Advance(3 * time.Hour)
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("initial run did not start")
+			}
+			require.NoError(t, s.ChangeLocation(ny))
+			next, err := j.NextRun()
+			require.NoError(t, err)
+			require.Truef(t, next.IsZero(), "armed timer for %s before completion", next)
+			clock.Advance(6 * time.Hour)
+			unblock()
+			require.Eventually(t, func() bool {
+				next, err := j.NextRun()
+				if limit == 1 {
+					return errors.Is(err, ErrJobNotFound)
+				}
+				return err == nil && next.Equal(time.Date(2026, time.January, 6, 9, 0, 0, 0, ny))
+			}, time.Second, time.Millisecond)
+			assert.Empty(t, started)
+		})
+	}
+}
+
+type reentrantCron struct {
+	perJobLocationCron
+
+	s Scheduler
+}
+
+func (c *reentrantCron) IsValid(spec string, loc *time.Location, now time.Time) error {
+	done := make(chan struct{})
+	go func() {
+		c.s.Jobs()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return c.perJobLocationCron.IsValid(spec, loc, now)
+	case <-time.After(time.Second):
+		return errors.New("scheduler blocked during cron validation")
+	}
+}
+
+func TestScheduler_ChangeLocation_ReentrantCronValidation(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	s := newTestScheduler(t, WithLocation(time.UTC))
+	defer func() { require.NoError(t, s.Shutdown()) }()
+	loc := time.FixedZone("shifted", 3*60*60)
+	custom := &reentrantCron{s: s}
+	_, err := s.NewJob(CronJob("0 9 * * *", false), NewTask(func() {}),
+		WithCronImplementation(custom),
+		func(_ *internalJob, _ time.Time) error { return s.ChangeLocation(loc) })
+	require.NoError(t, err)
+	assert.Equal(t, loc, custom.location)
+	assert.Equal(t, int32(2), custom.isValidCalls.Load())
+}

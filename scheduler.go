@@ -178,8 +178,9 @@ type newJobIn struct {
 }
 
 type newJobOut struct {
-	job internalJob
-	err error
+	job           internalJob
+	err           error
+	retryLocation *time.Location
 }
 
 type changeLocationRequest struct {
@@ -848,18 +849,12 @@ func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 func (s *scheduler) selectNewJob(in newJobIn) {
 	j := in.job
 	if curLoc := s.currentLocation(); in.location != curLoc {
-		var (
-			updatedSchedule jobSchedule
-			err             error
-		)
-		if cj, isCustom := isCustomCronJob(j.jobSchedule); isCustom {
-			// j has not been installed or exposed to callers yet, so re-validating
-			// the candidate custom Cron against curLoc cannot race with Job.NextRuns
-			// or mutate any live job.
-			err = cj.cronSchedule.IsValid(cj.crontab, curLoc, s.now())
-			updatedSchedule = cj
-		} else {
-			updatedSchedule, _, err = updateJobScheduleLocation(j.jobSchedule, curLoc, s.now())
+		updatedSchedule, _, err := updateJobScheduleLocation(j.jobSchedule, curLoc, s.now())
+		if errors.Is(err, ErrChangeLocationUnsupportedCron) {
+			// A custom Cron may call back into the scheduler from IsValid.
+			// Have the caller validate the candidate and retry the installation.
+			in.outChan <- newJobOut{retryLocation: curLoc}
+			return
 		}
 		if err != nil {
 			j.cancel()
@@ -988,12 +983,17 @@ func (s *scheduler) rescheduleJobForLocation(j internalJob) {
 		return
 	}
 
-	if j.timer != nil {
-		j.timer.Stop()
-		j.timer = nil
+	pending := j.timer != nil && j.timer.Stop()
+	j.timer = nil
+	if j.intervalFromCompletion && !pending {
+		// An immediate or already-fired run owns the next reschedule. Keep
+		// its generation so completion can check the limit and, if needed,
+		// schedule the next run using the new location.
+		j.nextScheduled = nil
+		s.jobs[id] = j
+		return
 	}
 	j.scheduleGen++
-	j.nextScheduled = nil
 
 	var next time.Time
 	if !j.configuredStartTime.IsZero() && j.configuredStartTime.Before(now) && j.lastRun.IsZero() && j.lastRunStartedAt.IsZero() {
@@ -1004,7 +1004,7 @@ func (s *scheduler) rescheduleJobForLocation(j internalJob) {
 			return
 		}
 	} else {
-		next = j.next(now)
+		next = j.nextAfterLocationChange(now)
 		if next.IsZero() {
 			s.selectRemoveJob(id)
 			return
@@ -1019,6 +1019,7 @@ func (s *scheduler) rescheduleJobForLocation(j internalJob) {
 		}
 	}
 
+	j.nextScheduled = nil
 	if !j.stopTime.IsZero() && !next.Before(j.stopTime) {
 		s.removeJobAtStopTime(j)
 		return
@@ -1308,30 +1309,23 @@ func (s *scheduler) addOrUpdateJob(id uuid.UUID, definition JobDefinition, taskW
 		return nil, err
 	}
 
-	if err := definition.setup(&j, loc, now); err != nil {
-		j.cancel()
-		return nil, err
-	}
-
 	outChan := make(chan newJobOut, 1)
-	select {
-	case <-s.shutdownCtx.Done():
-		j.cancel()
-	case s.newJobCh <- newJobIn{
-		job:       j,
-		location:  loc,
-		replaceID: id,
-		outChan:   outChan,
-	}:
-		select {
-		case res := <-outChan:
-			if res.err != nil {
-				return nil, res.err
-			}
-			j = res.job
-		case <-s.shutdownCtx.Done():
+	for {
+		if err := definition.setup(&j, loc, now); err != nil {
 			j.cancel()
+			return nil, err
 		}
+
+		res := s.submitJob(newJobIn{job: j, location: loc, replaceID: id, outChan: outChan})
+		if res.err != nil {
+			return nil, res.err
+		}
+		if res.retryLocation == nil {
+			j = res.job
+			break
+		}
+		loc = res.retryLocation
+		now = s.exec.clock.Now().In(loc)
 	}
 
 	out := s.jobFromInternalJob(j)
@@ -1339,6 +1333,20 @@ func (s *scheduler) addOrUpdateJob(id uuid.UUID, definition JobDefinition, taskW
 		s.notifyJobRegistered(out)
 	}
 	return &out, nil
+}
+
+func (s *scheduler) submitJob(in newJobIn) newJobOut {
+	select {
+	case <-s.shutdownCtx.Done():
+	case s.newJobCh <- in:
+		select {
+		case res := <-in.outChan:
+			return res
+		case <-s.shutdownCtx.Done():
+		}
+	}
+	in.job.cancel()
+	return newJobOut{job: in.job}
 }
 
 func (s *scheduler) RemoveByTags(tags ...string) {

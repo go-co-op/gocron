@@ -1293,17 +1293,6 @@ func rebindAtTimesLocation(atTimes []time.Time, location *time.Location) []time.
 	return rebound
 }
 
-func isCustomCronJob(js jobSchedule) (*cronJob, bool) {
-	cj, ok := js.(*cronJob)
-	if !ok {
-		return nil, false
-	}
-	if _, isDefault := cj.cronSchedule.(*defaultCron); isDefault {
-		return nil, false
-	}
-	return cj, true
-}
-
 // updateJobScheduleLocation returns a fresh copy of js updated for location,
 // whether the schedule's fire instants depend on the scheduler's location
 // (requiring running timers to be recalculated), and any validation error.
@@ -1346,6 +1335,45 @@ func updateJobScheduleLocation(js jobSchedule, location *time.Location, now time
 	default:
 		return js, false, nil
 	}
+}
+
+// nextAfterLocationChange keeps the calendar phase of the pending run.
+// Compare civil dates in their own locations: converting the pending instant
+// to the new zone can change its day, week or month.
+func (j *internalJob) nextAfterLocationChange(now time.Time) time.Time {
+	if len(j.nextScheduled) == 0 {
+		return j.next(now)
+	}
+	pending := j.nextScheduled[len(j.nextScheduled)-1]
+	switch v := j.jobSchedule.(type) {
+	case dailyJob:
+		return v.nextFrom(now, intervalOffset(calendarDays(now, pending), v.interval))
+	case weeklyJob:
+		// Weeks begin on Sunday.
+		days := calendarDays(now, pending) + int(now.Weekday()) - int(pending.Weekday())
+		return v.nextFrom(now, intervalOffset(days/7, v.interval))
+	case monthlyJob:
+		months := 12*(pending.Year()-now.Year()) + int(pending.Month()-now.Month())
+		return v.nextFrom(now, intervalOffset(months, v.interval))
+	default:
+		return j.next(now)
+	}
+}
+
+func calendarDays(from, to time.Time) int {
+	start := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
+	end := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC)
+	return int((end.Unix() - start.Unix()) / 86400)
+}
+
+// intervalOffset returns the number of periods until the next active one.
+// The pending date may already be in the past in the new time zone.
+func intervalOffset(delta int, interval uint) int {
+	offset := delta % int(interval)
+	if offset < 0 {
+		offset += int(interval)
+	}
+	return offset
 }
 
 // daylightSavingsTimeRunAfterTransitionTime computes the post-transition equivalent
@@ -1538,12 +1566,15 @@ type dailyJob struct {
 }
 
 func (d dailyJob) next(lastRun time.Time) time.Time {
-	lastRun = inLocation(lastRun, d.location)
-	next := d.nextDay(lastRun, 0)
+	return d.nextFrom(inLocation(lastRun, d.location), 0)
+}
+
+func (d dailyJob) nextFrom(lastRun time.Time, dayOffset int) time.Time {
+	next := d.nextDay(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
 	}
-	dayOffset := int(d.interval)
+	dayOffset += int(d.interval)
 	next = d.nextDay(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
@@ -1614,13 +1645,17 @@ type weeklyJob struct {
 }
 
 func (w weeklyJob) next(lastRun time.Time) time.Time {
-	lastRun = inLocation(lastRun, w.location)
-	next := w.nextWeekDayAtTime(lastRun, 0)
+	return w.nextFrom(inLocation(lastRun, w.location), 0)
+}
+
+func (w weeklyJob) nextFrom(lastRun time.Time, weekOffset int) time.Time {
+	dayOffset := max(0, weekOffset*7-int(lastRun.Weekday()))
+	next := w.nextWeekDayAtTime(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
 	}
 
-	dayOffset := int(w.interval*7) - int(lastRun.Weekday())
+	dayOffset = (weekOffset+int(w.interval))*7 - int(lastRun.Weekday())
 	next = w.nextWeekDayAtTime(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
@@ -1666,16 +1701,23 @@ type monthlyJob struct {
 }
 
 func (m monthlyJob) next(lastRun time.Time) time.Time {
-	lastRun = inLocation(lastRun, m.location)
+	return m.nextFrom(inLocation(lastRun, m.location), 0)
+}
+
+func (m monthlyJob) nextFrom(lastRun time.Time, monthOffset int) time.Time {
 	// Reuse one stack buffer for the day list of each month. append grows it
 	// when a job has more than 32 days.
 	var buf [32]int
 	// Keep the calendar month independent of local midnight, which may not
 	// exist (a Daylight Saving Time change at 00:00 on the first of a month
 	// would otherwise put the month start on the last day of the month before).
-	month := time.Date(lastRun.Year(), lastRun.Month(), 1, 0, 0, 0, 0, time.UTC)
+	month := time.Date(lastRun.Year(), lastRun.Month()+time.Month(monthOffset), 1, 0, 0, 0, 0, time.UTC)
+	firstDay := lastRun.Day()
+	if monthOffset > 0 {
+		firstDay = 1
+	}
 	daysFromEnd := m.handleNegativeDays(month, m.days, m.daysFromEnd, buf[:0])
-	next := m.nextMonthDayAtTime(lastRun, month, lastRun.Day(), daysFromEnd)
+	next := m.nextMonthDayAtTime(lastRun, month, firstDay, daysFromEnd)
 	if !next.IsZero() {
 		return next
 	}
