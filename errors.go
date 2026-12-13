@@ -32,6 +32,7 @@ var (
 	ErrNewJobTaskNotFunc             = errors.New("gocron: NewJob: Task.Function must be of kind reflect.Func")
 	ErrNewJobWrongNumberOfParameters = errors.New("gocron: NewJob: Number of provided parameters does not match expected")
 	ErrNewJobWrongTypeOfParameters   = errors.New("gocron: NewJob: Type of provided parameters does not match expected")
+	ErrOneTimeJobStartAtNil          = errors.New("gocron: OneTimeJob: startAt must not be nil")
 	ErrOneTimeJobStartDateTimePast   = errors.New("gocron: OneTimeJob: start must not be in the past")
 	ErrStopExecutorTimedOut          = errors.New("gocron: timed out waiting for executor to stop")
 	ErrStopJobsTimedOut              = errors.New("gocron: timed out waiting for jobs to finish")

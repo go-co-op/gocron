@@ -335,6 +335,12 @@ func TestScheduler_UpdateValidationError(t *testing.T) {
 			err:        ErrNewJobWrongNumberOfParameters,
 		},
 		{
+			name:       "nil one-time start",
+			definition: OneTimeJob(nil),
+			task:       NewTask(func() {}),
+			err:        ErrOneTimeJobStartAtNil,
+		},
+		{
 			name:       "invalid interval",
 			definition: DurationJob(0),
 			task:       NewTask(func() {}),
@@ -1356,6 +1362,12 @@ func TestScheduler_NewJobErrors(t *testing.T) {
 			),
 			[]JobOption{WithStartAt(WithStartDateTime(time.Now().Add(time.Hour))), WithStopAt(WithStopDateTime(time.Now().Add(time.Second)))},
 			ErrStopTimeEarlierThanStartTime,
+		},
+		{
+			"oneTimeJob start at is nil",
+			OneTimeJob(nil),
+			nil,
+			ErrOneTimeJobStartAtNil,
 		},
 		{
 			"oneTimeJob start at is zero",

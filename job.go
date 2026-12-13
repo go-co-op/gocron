@@ -655,6 +655,10 @@ type oneTimeJobDefinition struct {
 }
 
 func (o oneTimeJobDefinition) setup(j *internalJob, _ *time.Location, now time.Time) error {
+	if o.startAt == nil {
+		return ErrOneTimeJobStartAtNil
+	}
+
 	sortedTimes := append([]time.Time{}, o.startAt(j)...)
 	slices.SortStableFunc(sortedTimes, ascendingTime)
 	// deduplicate the times
