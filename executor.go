@@ -328,6 +328,11 @@ func (e *executor) limitModeRunner(name string, in chan jobIn, wg *waitGroupWith
 			select {
 			case <-e.ctx.Done():
 				e.logger.Debug("gocron: limitModeRunner shutting down", "name", name)
+				// remove the limiter block of the dropped run. The limiter
+				// outlives the runner, so the block would remain after a restart.
+				if limitMode == LimitModeReschedule {
+					<-rescheduleLimiter
+				}
 				wg.Done()
 				return
 			default:
