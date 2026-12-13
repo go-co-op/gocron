@@ -352,22 +352,40 @@ func ExampleJob_runNow() {
 	s, _ := gocron.NewScheduler()
 	defer func() { _ = s.Shutdown() }()
 
-	j, _ := s.NewJob(
-		gocron.MonthlyJob(
-			1,
-			gocron.NewDaysOfTheMonth(3, -5, -1),
-			gocron.NewAtTimes(
-				gocron.NewAtTime(10, 30, 0),
-				gocron.NewAtTime(11, 15, 0),
-			),
-		),
-		gocron.NewTask(
-			func() {},
-		),
+	ran := make(chan struct{}, 1)
+	j, err := s.NewJob(
+		gocron.DurationJob(24*time.Hour),
+		gocron.NewTask(func() { ran <- struct{}{} }),
 	)
+	if err != nil {
+		panic(err)
+	}
 	s.Start()
-	// Runs the job one time now, without impacting the schedule
-	_ = j.RunNow()
+
+	next, err := j.NextRun()
+	if err != nil {
+		panic(err)
+	}
+	if err := j.RunNow(); err != nil {
+		panic(err)
+	}
+
+	// RunNow requests a run; wait for the task before shutting down.
+	select {
+	case <-ran:
+		fmt.Println("ran now")
+	case <-time.After(5 * time.Second):
+		panic("job did not run")
+	}
+
+	after, err := j.NextRun()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("next run unchanged:", next.Equal(after))
+	// Output:
+	// ran now
+	// next run unchanged: true
 }
 
 func ExampleJob_schedule() {
