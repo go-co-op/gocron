@@ -216,19 +216,22 @@ func (e *executor) start() {
 					if j.singletonMode {
 						// for singleton mode, get the existing runner for the job
 						// or spin up a new one
-						runner := &singletonRunner{}
 						runnerSrc, ok := e.singletonRunners.Load(jIn.id)
 						if !ok {
-							runner.in = make(chan jobIn, defaultSingletonQueueBuffer)
-							// the runner outlives Scheduler.Update, which can change
-							// the job's limit mode, so it is set up for both modes.
-							runner.rescheduleLimiter = make(chan struct{}, 1)
-							e.singletonRunners.Store(jIn.id, runner)
-							singletonJobsWg.Add(1)
-							go e.singletonModeRunner("singleton-"+jIn.id.String(), runner.in, singletonJobsWg, runner.rescheduleLimiter)
-						} else {
-							runner = runnerSrc.(*singletonRunner)
+							candidate := &singletonRunner{
+								in: make(chan jobIn, defaultSingletonQueueBuffer),
+								// the runner outlives Scheduler.Update, which can change
+								// the job's limit mode, so it is set up for both modes.
+								rescheduleLimiter: make(chan struct{}, 1),
+							}
+							var loaded bool
+							runnerSrc, loaded = e.singletonRunners.LoadOrStore(jIn.id, candidate)
+							if !loaded {
+								singletonJobsWg.Add(1)
+								go e.singletonModeRunner("singleton-"+jIn.id.String(), candidate.in, singletonJobsWg, candidate.rescheduleLimiter)
+							}
 						}
+						runner := runnerSrc.(*singletonRunner)
 
 						if j.singletonLimitMode == LimitModeReschedule {
 							// reschedule mode uses the limiter channel to check
