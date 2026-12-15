@@ -936,7 +936,14 @@ func (s *scheduler) selectChangeLocation(req changeLocationRequest) {
 
 		if !started {
 			if prep.reschedule {
-				j.startTime = j.configuredStartTime
+				// Start clears nextScheduled. Preserve the calendar phase of
+				// paused jobs without overriding explicit start times.
+				_, cron := j.jobSchedule.(*cronJob)
+				if !cron && !j.startTime.IsZero() && j.configuredStartTime.IsZero() {
+					j.startTime = j.nextAfterLocationChange(now)
+				} else {
+					j.startTime = j.configuredStartTime
+				}
 			}
 			s.jobs[id] = j
 			continue
@@ -1019,13 +1026,13 @@ func (s *scheduler) rescheduleJobForLocation(j internalJob) {
 		}
 	}
 
+	j.startTime = next
 	j.nextScheduled = nil
 	if !j.stopTime.IsZero() && !next.Before(j.stopTime) {
 		s.removeJobAtStopTime(j)
 		return
 	}
 
-	j.startTime = next
 	j.nextScheduled = []time.Time{next}
 	gen := j.scheduleGen
 	j.timer = s.exec.clock.AfterFunc(next.Sub(now), func() {

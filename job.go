@@ -1341,10 +1341,15 @@ func updateJobScheduleLocation(js jobSchedule, location *time.Location, now time
 // Compare civil dates in their own locations: converting the pending instant
 // to the new zone can change its day, week or month.
 func (j *internalJob) nextAfterLocationChange(now time.Time) time.Time {
-	if len(j.nextScheduled) == 0 {
+	// A stop timer has no pending run. Keep the phase of the date that
+	// would have run if the stop time had not cut it off.
+	pending := j.startTime
+	if len(j.nextScheduled) > 0 {
+		pending = j.nextScheduled[len(j.nextScheduled)-1]
+	}
+	if pending.IsZero() {
 		return j.next(now)
 	}
-	pending := j.nextScheduled[len(j.nextScheduled)-1]
 	switch v := j.jobSchedule.(type) {
 	case dailyJob:
 		return v.nextFrom(now, intervalOffset(calendarDays(now, pending), v.interval))

@@ -5915,13 +5915,16 @@ func TestScheduler_ChangeLocation_PreservesCalendarInterval(t *testing.T) {
 			clock := clockwork.NewFakeClockAt(start)
 			s := newTestScheduler(t, WithClock(clock), WithLocation(time.UTC))
 			defer func() { require.NoError(t, s.Shutdown()) }()
-			j, err := s.NewJob(tc.def, NewTask(func() {}))
+			// The pending run fits before the stop time in UTC and New York,
+			// but not in UTC-9.
+			utcRun := tc.pending.Add(3 * time.Hour)
+			j, err := s.NewJob(tc.def, NewTask(func() {}), WithStopAt(WithStopDateTime(utcRun.Add(7*time.Hour))))
 			require.NoError(t, err)
 			s.Start()
 			clock.Advance(3 * time.Hour)
 			require.Eventually(t, func() bool {
 				next, err := j.NextRun()
-				return err == nil && next.Equal(tc.pending.Add(3*time.Hour))
+				return err == nil && next.Equal(utcRun)
 			}, time.Second, time.Millisecond)
 			clock.Advance(tc.change.Sub(clock.Now()))
 			require.NoError(t, s.ChangeLocation(ny))
@@ -5929,6 +5932,22 @@ func TestScheduler_ChangeLocation_PreservesCalendarInterval(t *testing.T) {
 			require.NoError(t, err)
 			want := time.Date(tc.pending.Year(), tc.pending.Month(), tc.pending.Day(), 9, 0, 0, 0, ny)
 			assert.Equal(t, want, next)
+
+			require.NoError(t, s.ChangeLocation(time.FixedZone("UTC-9", -9*60*60)))
+			next, err = j.NextRun()
+			require.NoError(t, err)
+			assert.True(t, next.IsZero())
+			require.NoError(t, s.ChangeLocation(ny))
+			next, err = j.NextRun()
+			require.NoError(t, err)
+			assert.Equal(t, want, next)
+
+			require.NoError(t, s.StopJobs())
+			require.NoError(t, s.ChangeLocation(time.UTC))
+			s.Start()
+			next, err = j.NextRun()
+			require.NoError(t, err)
+			assert.Equal(t, utcRun, next)
 		})
 	}
 }
