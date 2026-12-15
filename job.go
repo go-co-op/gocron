@@ -64,17 +64,19 @@ type internalJob struct {
 	// nextScheduled times.
 	nextScheduled []time.Time
 
-	lastRun            time.Time
-	lastRunStartedAt   time.Time
-	lastRunCompletedAt time.Time
-	function           any
-	parameters         []any
-	timer              clockwork.Timer
-	singletonMode      bool
-	singletonLimitMode LimitMode
-	limitRunsTo        *limitRunsTo
-	startTime          time.Time
-	startImmediately   bool
+	lastRun             time.Time
+	lastRunStartedAt    time.Time
+	lastRunCompletedAt  time.Time
+	function            any
+	parameters          []any
+	timer               clockwork.Timer
+	singletonMode       bool
+	singletonLimitMode  LimitMode
+	limitRunsTo         *limitRunsTo
+	startTime           time.Time
+	configuredStartTime time.Time
+	startImmediately    bool
+	scheduleGen         uint64
 	// startAtGrace is the maximum tolerated lateness for the first
 	// scheduled run. If the scheduler dispatches a job and finds that
 	// the computed first-run time has already passed, the run fires
@@ -930,6 +932,7 @@ func WithStartImmediately() StartAtOption {
 		j.startImmediately = true
 		// replace a start time set by an earlier option, e.g. a global one
 		j.startTime = time.Time{}
+		j.configuredStartTime = time.Time{}
 		return nil
 	}
 }
@@ -945,6 +948,7 @@ func WithStartDateTime(start time.Time) StartAtOption {
 			return ErrStartTimeLaterThanEndTime
 		}
 		j.startTime = start
+		j.configuredStartTime = start
 		// replace WithStartImmediately set by an earlier option, e.g. a global one
 		j.startImmediately = false
 		return nil
@@ -967,6 +971,7 @@ func WithStartDateTimePast(start time.Time) StartAtOption {
 			return ErrStartTimeLaterThanEndTime
 		}
 		j.startTime = start
+		j.configuredStartTime = start
 		j.startImmediately = false
 		return nil
 	}
@@ -1275,6 +1280,107 @@ type jobSchedule interface {
 	next(lastRun time.Time) time.Time
 }
 
+func rebindAtTimesLocation(atTimes []time.Time, location *time.Location) []time.Time {
+	if len(atTimes) == 0 {
+		return nil
+	}
+	rebound := make([]time.Time, len(atTimes))
+	for i, at := range atTimes {
+		hour, minute, second := at.Clock()
+		rebound[i] = time.Date(0, 0, 0, hour, minute, second, 0, location)
+	}
+	slices.SortStableFunc(rebound, ascendingTime)
+	return rebound
+}
+
+// updateJobScheduleLocation returns a fresh copy of js updated for location,
+// whether the schedule's fire instants depend on the scheduler's location
+// (requiring running timers to be recalculated), and any validation error.
+// Live schedules and slices are never mutated in place so concurrent
+// Job.NextRuns and Job.Schedule snapshots cannot race and failed location
+// changes leave all state untouched. Custom Cron implementations cannot be
+// cloned or validated in isolation, so they return
+// ErrChangeLocationUnsupportedCron.
+func updateJobScheduleLocation(js jobSchedule, location *time.Location, now time.Time) (jobSchedule, bool, error) {
+	switch v := js.(type) {
+	case *cronJob:
+		dc, ok := v.cronSchedule.(*defaultCron)
+		if !ok {
+			return nil, false, ErrChangeLocationUnsupportedCron
+		}
+		if strings.HasPrefix(v.crontab, "TZ=") || strings.HasPrefix(v.crontab, "CRON_TZ=") {
+			return v, false, nil
+		}
+		nextCron := &defaultCron{withSeconds: dc.withSeconds}
+		if err := nextCron.IsValid(v.crontab, location, now); err != nil {
+			return nil, false, err
+		}
+		return &cronJob{
+			crontab:                   v.crontab,
+			cronSchedule:              nextCron,
+			daylightSavingsTimePolicy: v.daylightSavingsTimePolicy,
+		}, true, nil
+	case dailyJob:
+		v.atTimes = rebindAtTimesLocation(v.atTimes, location)
+		v.location = location
+		return v, true, nil
+	case weeklyJob:
+		v.atTimes = rebindAtTimesLocation(v.atTimes, location)
+		v.location = location
+		return v, true, nil
+	case monthlyJob:
+		v.atTimes = rebindAtTimesLocation(v.atTimes, location)
+		v.location = location
+		return v, true, nil
+	default:
+		return js, false, nil
+	}
+}
+
+// nextAfterLocationChange keeps the calendar phase of the pending run.
+// Compare civil dates in their own locations: converting the pending instant
+// to the new zone can change its day, week or month.
+func (j *internalJob) nextAfterLocationChange(now time.Time) time.Time {
+	// A stop timer has no pending run. Keep the phase of the date that
+	// would have run if the stop time had not cut it off.
+	pending := j.startTime
+	if len(j.nextScheduled) > 0 {
+		pending = j.nextScheduled[len(j.nextScheduled)-1]
+	}
+	if pending.IsZero() {
+		return j.next(now)
+	}
+	switch v := j.jobSchedule.(type) {
+	case dailyJob:
+		return v.nextFrom(now, intervalOffset(calendarDays(now, pending), v.interval))
+	case weeklyJob:
+		// Weeks begin on Sunday.
+		days := calendarDays(now, pending) + int(now.Weekday()) - int(pending.Weekday())
+		return v.nextFrom(now, intervalOffset(days/7, v.interval))
+	case monthlyJob:
+		months := 12*(pending.Year()-now.Year()) + int(pending.Month()-now.Month())
+		return v.nextFrom(now, intervalOffset(months, v.interval))
+	default:
+		return j.next(now)
+	}
+}
+
+func calendarDays(from, to time.Time) int {
+	start := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
+	end := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC)
+	return int((end.Unix() - start.Unix()) / 86400)
+}
+
+// intervalOffset returns the number of periods until the next active one.
+// The pending date may already be in the past in the new time zone.
+func intervalOffset(delta int, interval uint) int {
+	offset := delta % int(interval)
+	if offset < 0 {
+		offset += int(interval)
+	}
+	return offset
+}
+
 // daylightSavingsTimeRunAfterTransitionTime computes the post-transition equivalent
 // of a time that was normalized by time.Date because its wall-clock value falls
 // in a Daylight Saving Time spring-forward gap. Depending on the zone, Go's
@@ -1465,12 +1571,15 @@ type dailyJob struct {
 }
 
 func (d dailyJob) next(lastRun time.Time) time.Time {
-	lastRun = inLocation(lastRun, d.location)
-	next := d.nextDay(lastRun, 0)
+	return d.nextFrom(inLocation(lastRun, d.location), 0)
+}
+
+func (d dailyJob) nextFrom(lastRun time.Time, dayOffset int) time.Time {
+	next := d.nextDay(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
 	}
-	dayOffset := int(d.interval)
+	dayOffset += int(d.interval)
 	next = d.nextDay(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
@@ -1541,13 +1650,17 @@ type weeklyJob struct {
 }
 
 func (w weeklyJob) next(lastRun time.Time) time.Time {
-	lastRun = inLocation(lastRun, w.location)
-	next := w.nextWeekDayAtTime(lastRun, 0)
+	return w.nextFrom(inLocation(lastRun, w.location), 0)
+}
+
+func (w weeklyJob) nextFrom(lastRun time.Time, weekOffset int) time.Time {
+	dayOffset := max(0, weekOffset*7-int(lastRun.Weekday()))
+	next := w.nextWeekDayAtTime(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
 	}
 
-	dayOffset := int(w.interval*7) - int(lastRun.Weekday())
+	dayOffset = (weekOffset+int(w.interval))*7 - int(lastRun.Weekday())
 	next = w.nextWeekDayAtTime(lastRun, dayOffset)
 	if !next.IsZero() {
 		return next
@@ -1593,16 +1706,23 @@ type monthlyJob struct {
 }
 
 func (m monthlyJob) next(lastRun time.Time) time.Time {
-	lastRun = inLocation(lastRun, m.location)
+	return m.nextFrom(inLocation(lastRun, m.location), 0)
+}
+
+func (m monthlyJob) nextFrom(lastRun time.Time, monthOffset int) time.Time {
 	// Reuse one stack buffer for the day list of each month. append grows it
 	// when a job has more than 32 days.
 	var buf [32]int
 	// Keep the calendar month independent of local midnight, which may not
 	// exist (a Daylight Saving Time change at 00:00 on the first of a month
 	// would otherwise put the month start on the last day of the month before).
-	month := time.Date(lastRun.Year(), lastRun.Month(), 1, 0, 0, 0, 0, time.UTC)
+	month := time.Date(lastRun.Year(), lastRun.Month()+time.Month(monthOffset), 1, 0, 0, 0, 0, time.UTC)
+	firstDay := lastRun.Day()
+	if monthOffset > 0 {
+		firstDay = 1
+	}
 	daysFromEnd := m.handleNegativeDays(month, m.days, m.daysFromEnd, buf[:0])
-	next := m.nextMonthDayAtTime(lastRun, month, lastRun.Day(), daysFromEnd)
+	next := m.nextMonthDayAtTime(lastRun, month, firstDay, daysFromEnd)
 	if !next.IsZero() {
 		return next
 	}
