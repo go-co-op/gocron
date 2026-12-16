@@ -1077,6 +1077,15 @@ func (s *scheduler) addOrUpdateJob(id uuid.UUID, definition JobDefinition, taskW
 		return nil, err
 	}
 
+	// intervalFromCompletion only applies to interval-based jobs. Fixed
+	// schedules (daily, weekly, monthly, cron, one-time) keep running at
+	// their scheduled times, even while a previous run is still active.
+	switch j.jobSchedule.(type) {
+	case *durationJob, *durationRandomJob:
+	default:
+		j.intervalFromCompletion = false
+	}
+
 	if id != uuid.Nil {
 		currentJob := requestJobCtx(s.shutdownCtx, id, s.jobOutRequestCh)
 		if currentJob != nil && currentJob.id != uuid.Nil {
