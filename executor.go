@@ -459,12 +459,9 @@ func (e *executor) runJob(j internalJob, jIn jobIn) {
 	} else if !j.disabledLocker && j.locker != nil {
 		lock, err := j.locker.Lock(j.ctx, j.name)
 		if err != nil {
-			// Event-listener signatures are enforced by the typed JobOption
-			// factories (AfterLockError, BeforeJobRuns, etc.), so
-			// callJobFuncWithParams cannot return ErrJobParameterMismatch here
-			// in practice. We discard the error to keep listener execution
-			// best-effort. This applies to every listener call in this file.
-			_ = callJobFuncWithParams(j.afterLockError, j.id, j.name, err)
+			if j.afterLockError != nil {
+				j.afterLockError(j.id, j.name, err)
+			}
 			e.sendOutForRescheduling(&jIn)
 			e.incrementJobCounter(j, Skip)
 			e.sendOutForNextRunUpdate(&jIn)
@@ -474,7 +471,9 @@ func (e *executor) runJob(j internalJob, jIn jobIn) {
 	} else if !j.disabledLocker && e.locker != nil {
 		lock, err := e.locker.Lock(j.ctx, j.name)
 		if err != nil {
-			_ = callJobFuncWithParams(j.afterLockError, j.id, j.name, err)
+			if j.afterLockError != nil {
+				j.afterLockError(j.id, j.name, err)
+			}
 			e.sendOutForRescheduling(&jIn)
 			e.incrementJobCounter(j, Skip)
 			e.sendOutForNextRunUpdate(&jIn)
@@ -483,7 +482,9 @@ func (e *executor) runJob(j internalJob, jIn jobIn) {
 		defer func() { _ = lock.Unlock(context.WithoutCancel(j.ctx)) }()
 	}
 
-	_ = callJobFuncWithParams(j.beforeJobRuns, j.id, j.name)
+	if j.beforeJobRuns != nil {
+		j.beforeJobRuns(j.id, j.name)
+	}
 
 	//  Notify job started
 	actualStartTime := e.clock.Now()
@@ -538,7 +539,9 @@ func (e *executor) runJob(j internalJob, jIn jobIn) {
 	}
 	e.recordJobTiming(startTime, e.clock.Now(), j)
 	if err != nil {
-		_ = callJobFuncWithParams(j.afterJobRunsWithError, j.id, j.name, err)
+		if j.afterJobRunsWithError != nil {
+			j.afterJobRunsWithError(j.id, j.name, err)
+		}
 		e.incrementJobCounter(j, Fail)
 		endTime := e.clock.Now()
 		e.recordJobTimingWithStatus(startTime, endTime, j, Fail, err)
@@ -553,7 +556,9 @@ func (e *executor) runJob(j internalJob, jIn jobIn) {
 			e.scheduler.notifyJobExecutionTime(jobObj, endTime.Sub(startTime))
 		}
 	} else {
-		_ = callJobFuncWithParams(j.afterJobRuns, j.id, j.name)
+		if j.afterJobRuns != nil {
+			j.afterJobRuns(j.id, j.name)
+		}
 		e.incrementJobCounter(j, Success)
 		endTime := e.clock.Now()
 		e.recordJobTimingWithStatus(startTime, endTime, j, Success, nil)
@@ -582,7 +587,9 @@ func (e *executor) runJob(j internalJob, jIn jobIn) {
 func (e *executor) callJobWithRecover(j internalJob) (err error) {
 	defer func() {
 		if recoverData := recover(); recoverData != nil {
-			_ = callJobFuncWithParams(j.afterJobRunsWithPanic, j.id, j.name, recoverData)
+			if j.afterJobRunsWithPanic != nil {
+				j.afterJobRunsWithPanic(j.id, j.name, recoverData)
+			}
 
 			// if panic is occurred, we should return an error
 			err = fmt.Errorf("%w from %v", ErrPanicRecovered, recoverData)
