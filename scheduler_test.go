@@ -306,6 +306,45 @@ func TestScheduler_Update(t *testing.T) {
 	}
 }
 
+func TestScheduler_UpdateKeepsID(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	id, otherID := uuid.New(), uuid.New()
+	tests := []struct {
+		name    string
+		global  []JobOption
+		options []JobOption
+	}{
+		{name: "job identifier", options: []JobOption{WithIdentifier(otherID)}},
+		{name: "global identifier", global: []JobOption{WithIdentifier(otherID)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestScheduler(t, WithGlobalJobOptions(tt.global...))
+			defer func() { require.NoError(t, s.Shutdown()) }()
+
+			task := NewTask(func() {})
+			_, err := s.NewJob(DurationJob(time.Hour), task, WithIdentifier(id))
+			require.NoError(t, err)
+			_, err = s.NewJob(DurationJob(2*time.Hour), task, WithIdentifier(otherID))
+			require.NoError(t, err)
+
+			updated, err := s.Update(id, DurationJob(3*time.Hour), task, tt.options...)
+			require.NoError(t, err)
+			assert.Equal(t, id, updated.ID())
+
+			schedules := make(map[uuid.UUID]JobSchedule)
+			for _, j := range s.Jobs() {
+				schedules[j.ID()] = j.Schedule()
+			}
+			assert.Equal(t, map[uuid.UUID]JobSchedule{
+				id:      DurationJobSchedule{Duration: 3 * time.Hour},
+				otherID: DurationJobSchedule{Duration: 2 * time.Hour},
+			}, schedules)
+		})
+	}
+}
+
 func TestScheduler_UpdateValidationError(t *testing.T) {
 	defer verifyNoGoroutineLeaks(t)
 
@@ -327,6 +366,13 @@ func TestScheduler_UpdateValidationError(t *testing.T) {
 			task:       NewTask(func() {}),
 			options:    []JobOption{WithName("")},
 			err:        ErrWithNameEmpty,
+		},
+		{
+			name:       "nil identifier",
+			definition: DurationJob(2 * time.Second),
+			task:       NewTask(func() {}),
+			options:    []JobOption{WithIdentifier(uuid.Nil)},
+			err:        ErrWithIdentifierNil,
 		},
 		{
 			name:       "missing argument",

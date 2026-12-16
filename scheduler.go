@@ -1001,8 +1001,6 @@ func (s *scheduler) addOrUpdateJob(id uuid.UUID, definition JobDefinition, taskW
 	j := internalJob{}
 	if id == uuid.Nil {
 		j.id = uuid.New()
-	} else {
-		j.id = id
 	}
 
 	if taskWrapper == nil {
@@ -1078,6 +1076,9 @@ func (s *scheduler) addOrUpdateJob(id uuid.UUID, definition JobDefinition, taskW
 	}
 
 	if id != uuid.Nil {
+		// Update must replace the job under its original ID, even if an
+		// option supplied a different identifier.
+		j.id = id
 		currentJob := requestJobCtx(s.shutdownCtx, id, s.jobOutRequestCh)
 		if currentJob != nil && currentJob.id != uuid.Nil {
 			select {
