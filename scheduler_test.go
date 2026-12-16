@@ -4963,3 +4963,65 @@ func TestWithTagsPreservesValues(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduler_IntervalFromCompletionOnlyAppliesToDurationJobs(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	at := NewAtTimes(NewAtTime(9, 0, 0), NewAtTime(9, 1, 0))
+
+	tests := []struct {
+		name        string
+		def         JobDefinition
+		global      bool
+		perJob      bool
+		wantStarted int
+	}{
+		{"daily, global option", DailyJob(1, at), true, false, 2},
+		{"daily, job option", DailyJob(1, at), false, true, 2},
+		{"weekly, global option", WeeklyJob(1, NewWeekdays(time.Thursday), at), true, false, 2},
+		{"monthly, global option", MonthlyJob(1, NewDaysOfTheMonth(1), at), true, false, 2},
+		{"cron, global option", CronJob("0,1 9 * * *", false), true, false, 2},
+		{"duration, global option", DurationJob(time.Minute), true, false, 1},
+		{"duration, job option", DurationJob(time.Minute), false, true, 1},
+		{"duration random, global option", DurationRandomJob(time.Minute, 2*time.Minute), true, false, 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clock := clockwork.NewFakeClockAt(time.Date(2026, 1, 1, 8, 59, 0, 0, time.UTC))
+			schedOpts := []SchedulerOption{WithClock(clock), WithLocation(time.UTC)}
+			if tt.global {
+				schedOpts = append(schedOpts, WithGlobalJobOptions(WithIntervalFromCompletion()))
+			}
+			s := newTestScheduler(t, schedOpts...)
+
+			// the task blocks until the test ends, so a second run can only
+			// start if the schedule does not wait for the first to finish
+			started := make(chan struct{}, 10)
+			release := make(chan struct{})
+			var jobOpts []JobOption
+			if tt.perJob {
+				jobOpts = append(jobOpts, WithIntervalFromCompletion())
+			}
+			_, err := s.NewJob(tt.def, NewTask(func() {
+				started <- struct{}{}
+				<-release
+			}), jobOpts...)
+			require.NoError(t, err)
+			s.Start()
+
+			var got int
+			for range 3 {
+				clock.Advance(time.Minute)
+				select {
+				case <-started:
+					got++
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			close(release)
+			require.NoError(t, s.Shutdown())
+			assert.Equal(t, tt.wantStarted, got)
+		})
+	}
+}
