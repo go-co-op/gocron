@@ -3816,6 +3816,39 @@ func TestScheduler_JobSchedule(t *testing.T) {
 	}
 }
 
+func TestScheduler_WithStopDateTime_DelayedTimer(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{"at stop time", 2 * time.Minute},
+		{"after stop time", 3 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := clockwork.NewFakeClock()
+			s := newTestScheduler(t, WithClock(clock))
+			var runs atomic.Uint32
+			_, err := s.NewJob(
+				DurationJob(time.Minute),
+				NewTask(func() { runs.Add(1) }),
+				WithStopAt(WithStopDateTime(clock.Now().Add(2*time.Minute))),
+			)
+			require.NoError(t, err)
+			s.Start()
+
+			// The first timer was armed before the deadline, but the executor sees it late.
+			clock.Advance(tc.delay)
+			assert.Eventually(t, func() bool {
+				return len(s.Jobs()) == 0
+			}, time.Second, time.Millisecond)
+			require.NoError(t, s.Shutdown())
+			assert.Zero(t, runs.Load())
+		})
+	}
+}
+
 func TestScheduler_WithStopDateTime_JobRemovedAfterStopTime(t *testing.T) {
 	defer verifyNoGoroutineLeaks(t)
 

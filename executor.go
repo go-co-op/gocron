@@ -446,6 +446,8 @@ func (e *executor) runJob(j internalJob, jIn jobIn) {
 	}
 
 	if j.stopTimeReached(e.clock.Now()) {
+		// A delayed timer can be the job's last one. Let the scheduler remove the expired job.
+		e.sendOutForRescheduling(&jIn)
 		return
 	}
 
