@@ -112,7 +112,7 @@ func (j *internalJob) stopTimeReached(now time.Time) bool {
 	if j.stopTime.IsZero() {
 		return false
 	}
-	return j.stopTime.Before(now)
+	return !now.Before(j.stopTime)
 }
 
 // pruneStaleScheduled removes any entries in j.nextScheduled that are
