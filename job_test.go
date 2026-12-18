@@ -1525,6 +1525,34 @@ func TestJob_NextRuns_DaylightSavingsFallBack(t *testing.T) {
 	}, runs)
 }
 
+func TestJob_NextRuns_WildcardHourDuringFallBack(t *testing.T) {
+	for _, hour := range []string{"*", "*/1", "0-23"} {
+		t.Run(hour, func(t *testing.T) {
+			now := time.Date(2026, 11, 1, 5, 44, 0, 0, time.UTC)
+			s := newTestScheduler(t, WithClock(clockwork.NewFakeClockAt(now)), WithLocation(time.UTC))
+			defer func() { require.NoError(t, s.Shutdown()) }()
+
+			j, err := s.NewJob(
+				CronJob("CRON_TZ=America/New_York */15 "+hour+" * * *", false),
+				NewTask(func() {}),
+			)
+			require.NoError(t, err)
+			s.Start()
+
+			runs, err := j.NextRuns(6)
+			require.NoError(t, err)
+			assert.Equal(t, []time.Time{
+				time.Date(2026, 11, 1, 5, 45, 0, 0, time.UTC),
+				time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),
+				time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC),
+				time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC),
+				time.Date(2026, 11, 1, 6, 45, 0, 0, time.UTC),
+				time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+			}, runs)
+		})
+	}
+}
+
 func TestJob_NextRuns_StopTimeOnRunBoundary(t *testing.T) {
 	testTime := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	fakeClock := clockwork.NewFakeClockAt(testTime)

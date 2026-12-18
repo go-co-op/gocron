@@ -1364,7 +1364,10 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 			_, lastOffset := lastWall.Zone()
 			_, nextOffset := nextWall.Zone()
 			fold := time.Duration(lastOffset-nextOffset) * time.Second
-			if fold > 0 {
+			// Parsed hour values occupy bits 0 through 23. Preserve the cadence
+			// when every hour matches, regardless of how the field was written.
+			const allHours = 1<<24 - 1
+			if fold > 0 && spec.Hour&allHours != allHours {
 				transition, _ := nextWall.ZoneBounds()
 				end := transition.Add(fold)
 				if lastRun.Before(transition) && next.Before(end) &&
