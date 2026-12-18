@@ -1352,8 +1352,27 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 	// A custom Cron keeps the comparison of the times as it returned them.
 	lastWall, nextWall := lastRun, next
 	if cronImpl, ok := j.cronSchedule.(*defaultCron); ok {
-		if spec, ok := cronImpl.cronSchedule.(*cron.SpecSchedule); ok && spec.Location != time.Local {
-			lastWall, nextWall = lastRun.In(spec.Location), next.In(spec.Location)
+		if spec, ok := cronImpl.cronSchedule.(*cron.SpecSchedule); ok {
+			location := spec.Location
+			if location == time.Local {
+				location = lastRun.Location()
+			}
+			lastWall, nextWall = lastRun.In(location), next.In(location)
+
+			// A schedule with several matches can wrap from 01:30 EDT
+			// to 01:00 EST, not just repeat the exact previous wall time.
+			_, lastOffset := lastWall.Zone()
+			_, nextOffset := nextWall.Zone()
+			fold := time.Duration(lastOffset-nextOffset) * time.Second
+			if fold > 0 {
+				transition, _ := nextWall.ZoneBounds()
+				end := transition.Add(fold)
+				if lastRun.Before(transition) && next.Before(end) &&
+					!next.Add(-fold).After(lastRun) &&
+					spec.Next(lastRun.Add(-time.Second)).Equal(lastRun) {
+					return j.cronSchedule.Next(end.Add(-time.Second).In(lastRun.Location()))
+				}
+			}
 		}
 	}
 	if lastWall.Year() == nextWall.Year() &&

@@ -64,6 +64,36 @@ func TestCronJob_next_DaylightSavingsTime(t *testing.T) {
 			time.Date(2026, 11, 2, 1, 30, 0, 0, americaNewYork), // 01:30 EST next day
 		},
 		{
+			"fall back - retain both distinct times in the first occurrence",
+			"0,30 1 * * *",
+			time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC).In(americaNewYork),
+			time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC).In(americaNewYork),
+		},
+		{
+			"fall back - skip the second occurrence even with two distinct times",
+			"CRON_TZ=America/New_York 0,30 1 * * *",
+			time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC),
+			time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC),
+		},
+		{
+			"fall back - keep the run at the end of the second occurrence",
+			"CRON_TZ=America/New_York 0,30 1,2 * * *",
+			time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC),
+			time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			"fall back - skip a repeated half hour",
+			"CRON_TZ=Australia/Lord_Howe 40,50 1 * * *",
+			time.Date(2026, 4, 4, 14, 50, 0, 0, time.UTC),
+			time.Date(2026, 4, 5, 15, 10, 0, 0, time.UTC),
+		},
+		{
+			"fall back - keep a schedule started during the second occurrence",
+			"CRON_TZ=America/New_York 0,30 1 * * *",
+			time.Date(2026, 11, 1, 6, 15, 0, 0, time.UTC),
+			time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC),
+		},
+		{
 			// Daylight Saving Time spring-forward: March 8 2026, 02:00 EST → 03:00 EDT.
 			// 2:30 AM does not exist on this day.  The underlying cron
 			// library correctly skips the non-existent time and schedules
@@ -1471,6 +1501,28 @@ func TestJob_NextRuns(t *testing.T) {
 			assert.NoError(t, s.Shutdown())
 		})
 	}
+}
+
+func TestJob_NextRuns_DaylightSavingsFallBack(t *testing.T) {
+	now := time.Date(2026, 11, 1, 4, 45, 0, 0, time.UTC)
+	s := newTestScheduler(t, WithClock(clockwork.NewFakeClockAt(now)), WithLocation(time.UTC))
+	defer func() { require.NoError(t, s.Shutdown()) }()
+
+	j, err := s.NewJob(
+		CronJob("CRON_TZ=America/New_York 0,30 1 * * *", false),
+		NewTask(func() {}),
+	)
+	require.NoError(t, err)
+	s.Start()
+
+	runs, err := j.NextRuns(4)
+	require.NoError(t, err)
+	assert.Equal(t, []time.Time{
+		time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC),
+		time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC),
+		time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC),
+		time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
+	}, runs)
 }
 
 func TestJob_NextRuns_StopTimeOnRunBoundary(t *testing.T) {
