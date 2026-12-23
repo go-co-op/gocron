@@ -864,10 +864,13 @@ func WithIntervalFromCompletion() JobOption {
 	}
 }
 
-// WithStartAt sets the option for starting the job at
-// a specific datetime.
+// WithStartAt sets the option for starting the job at a specific datetime.
+// If the option is nil, adding the job returns ErrWithStartAtNil.
 func WithStartAt(option StartAtOption) JobOption {
 	return func(j *internalJob, now time.Time) error {
+		if option == nil {
+			return ErrWithStartAtNil
+		}
 		return option(j, now)
 	}
 }
@@ -974,8 +977,12 @@ func WithStartDateTimePast(start time.Time) StartAtOption {
 
 // WithStopAt sets the option for stopping the job from running
 // after the specified time.
+// If the option is nil, adding the job returns ErrWithStopAtNil.
 func WithStopAt(option StopAtOption) JobOption {
 	return func(j *internalJob, now time.Time) error {
+		if option == nil {
+			return ErrWithStopAtNil
+		}
 		return option(j, now)
 	}
 }

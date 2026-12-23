@@ -1318,6 +1318,18 @@ func TestScheduler_NewJobErrors(t *testing.T) {
 			ErrWithNameEmpty,
 		},
 		{
+			"WithStartAt nil option",
+			DurationJob(time.Second),
+			[]JobOption{WithStartAt(nil)},
+			ErrWithStartAtNil,
+		},
+		{
+			"WithStopAt nil option",
+			DurationJob(time.Second),
+			[]JobOption{WithStopAt(nil)},
+			ErrWithStopAtNil,
+		},
+		{
 			"WithStartDateTime is zero",
 			DurationJob(
 				time.Second,
