@@ -11,6 +11,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestExecutor_LimitModeRunnerRunQueuedBeforeRestart(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	close(stopped)
+
+	// the run was queued before the restart and still holds a limiter slot
+	in := make(chan jobIn, 1)
+	in <- jobIn{id: uuid.New(), executorDone: stopped}
+	limiter := make(chan struct{}, 1)
+	limiter <- struct{}{}
+	e := executor{
+		ctx:           ctx,
+		logger:        noOpLogger{},
+		jobOutRequest: make(chan *jobOutRequest),
+	}
+	wg := &waitGroupWithMutex{}
+	wg.Add(1)
+	go e.limitModeRunner("test", in, wg, LimitModeReschedule, limiter)
+
+	select {
+	case limiter <- struct{}{}:
+	case <-e.jobOutRequest:
+		t.Error("runner executed a run queued before the restart")
+	case <-time.After(time.Second):
+		t.Error("dropped run retained its limiter slot")
+	}
+	cancel()
+	wg.Wait()
+}
+
 type observedDoneContext struct {
 	context.Context
 

@@ -84,6 +84,9 @@ type jobIn struct {
 	shouldSendOut bool
 	// holdsLimiter is set when the run took the singleton reschedule limiter block.
 	holdsLimiter bool
+	// executorDone is closed when the executor that queued the run for the
+	// limit mode runners stops. The queue outlives a restart, the run must not.
+	executorDone <-chan struct{}
 }
 
 type singletonRunner struct {
@@ -166,6 +169,7 @@ func (e *executor) start() {
 				// check for limit mode - this spins up a separate runner which handles
 				// limiting the total number of concurrently running jobs
 				if e.limitMode != nil {
+					jIn.executorDone = executorCtx.Done()
 					if e.limitMode.mode == LimitModeReschedule {
 						select {
 						// rescheduleLimiter is a channel the size of the limit
@@ -322,18 +326,31 @@ func (e *executor) sendOutForNextRunUpdate(jIn *jobIn) {
 //     warning about queue growth.
 func (e *executor) limitModeRunner(name string, in chan jobIn, wg *waitGroupWithMutex, limitMode LimitMode, rescheduleLimiter chan struct{}) {
 	e.logger.Debug("gocron: limitModeRunner starting", "name", name)
+	// e.ctx is replaced on restart. A runner still busy when StopJobs times out
+	// must exit after its run, rather than work alongside the new runners.
+	executorCtx := e.ctx
 	for {
 		select {
 		case jIn := <-in:
 			select {
-			case <-e.ctx.Done():
+			case <-executorCtx.Done():
 				e.logger.Debug("gocron: limitModeRunner shutting down", "name", name)
 				wg.Done()
 				return
 			default:
 			}
 
-			ctx, cancel := context.WithCancel(e.ctx)
+			select {
+			case <-jIn.executorDone:
+				// the run was queued before a restart, so it no longer applies
+				if limitMode == LimitModeReschedule {
+					<-rescheduleLimiter
+				}
+				continue
+			default:
+			}
+
+			ctx, cancel := context.WithCancel(executorCtx)
 			j := requestJobCtx(ctx, jIn.id, e.jobOutRequest)
 			cancel()
 			if j != nil {
@@ -346,7 +363,7 @@ func (e *executor) limitModeRunner(name string, in chan jobIn, wg *waitGroupWith
 						e.limitMode.singletonJobsMu.Unlock()
 						if jIn.shouldSendOut {
 							select {
-							case <-e.ctx.Done():
+							case <-executorCtx.Done():
 							case <-j.ctx.Done():
 							case e.jobsOutForRescheduling <- j.id:
 							}
@@ -376,7 +393,17 @@ func (e *executor) limitModeRunner(name string, in chan jobIn, wg *waitGroupWith
 			if limitMode == LimitModeReschedule {
 				<-rescheduleLimiter
 			}
-		case <-e.ctx.Done():
+
+			// check before receiving again: after a restart the queue can
+			// hold runs meant for the new runners.
+			select {
+			case <-executorCtx.Done():
+				e.logger.Debug("gocron: limitModeRunner shutting down", "name", name)
+				wg.Done()
+				return
+			default:
+			}
+		case <-executorCtx.Done():
 			e.logger.Debug("limitModeRunner shutting down", "name", name)
 			wg.Done()
 			return
@@ -394,18 +421,20 @@ func (e *executor) limitModeRunner(name string, in chan jobIn, wg *waitGroupWith
 // (defaultSingletonQueueBuffer, see scheduler.go).
 func (e *executor) singletonModeRunner(name string, in chan jobIn, wg *waitGroupWithMutex, rescheduleLimiter chan struct{}) {
 	e.logger.Debug("gocron: singletonModeRunner starting", "name", name)
+	// see limitModeRunner
+	executorCtx := e.ctx
 	for {
 		select {
 		case jIn := <-in:
 			select {
-			case <-e.ctx.Done():
+			case <-executorCtx.Done():
 				e.logger.Debug("gocron: singletonModeRunner shutting down", "name", name)
 				wg.Done()
 				return
 			default:
 			}
 
-			ctx, cancel := context.WithCancel(e.ctx)
+			ctx, cancel := context.WithCancel(executorCtx)
 			j := requestJobCtx(ctx, jIn.id, e.jobOutRequest)
 			cancel()
 			if j != nil {
@@ -425,7 +454,7 @@ func (e *executor) singletonModeRunner(name string, in chan jobIn, wg *waitGroup
 			if jIn.holdsLimiter {
 				<-rescheduleLimiter
 			}
-		case <-e.ctx.Done():
+		case <-executorCtx.Done():
 			e.logger.Debug("singletonModeRunner shutting down", "name", name)
 			wg.Done()
 			return

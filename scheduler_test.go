@@ -1876,6 +1876,104 @@ func TestScheduler_LimitMode_StopAndStart(t *testing.T) {
 	}
 }
 
+func TestScheduler_StopAndStart_QueuedRuns(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	limitWait := []SchedulerOption{WithLimitConcurrentJobs(1, LimitModeWait)}
+	singletonWait := []JobOption{WithSingletonMode(LimitModeWait)}
+	tests := []struct {
+		name          string
+		schedulerOpts []SchedulerOption
+		jobOpts       []JobOption
+		stopTimesOut  bool
+	}{
+		{"limit mode wait", limitWait, nil, false},
+		{"limit mode wait, stop times out", limitWait, nil, true},
+		{"singleton wait", nil, singletonWait, false},
+		{"singleton wait, stop times out", nil, singletonWait, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestScheduler(t, append(tt.schedulerOpts, WithStopTimeout(100*time.Millisecond))...)
+
+			started := make(chan struct{}, 100)
+			finish := make(chan struct{})
+			finishFirst := make(chan struct{})
+			var restarted atomic.Bool
+			j, err := s.NewJob(
+				DurationJob(time.Hour),
+				NewTask(func(ctx context.Context) {
+					first := !restarted.Load()
+					started <- struct{}{}
+					switch {
+					case !first:
+						<-finish
+					case tt.stopTimesOut:
+						<-finishFirst
+					default:
+						<-ctx.Done()
+					}
+				}),
+				tt.jobOpts...,
+			)
+			require.NoError(t, err)
+
+			waitForStart := func() {
+				t.Helper()
+				select {
+				case <-started:
+				case <-time.After(time.Second):
+					t.Fatal("timed out waiting for the job to run")
+				}
+			}
+			requireNoStart := func(msg string) {
+				t.Helper()
+				select {
+				case <-started:
+					t.Fatal(msg)
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+
+			// one run is executing when the jobs stop, the others are queued
+			s.Start()
+			require.NoError(t, j.RunNow())
+			waitForStart()
+			for range 10 {
+				require.NoError(t, j.RunNow())
+			}
+
+			err = s.StopJobs()
+			if tt.stopTimesOut {
+				require.ErrorIs(t, err, ErrStopJobsTimedOut)
+			} else {
+				require.NoError(t, err)
+			}
+			restarted.Store(true)
+			s.Start()
+
+			require.NoError(t, j.RunNow())
+			waitForStart()
+			finish <- struct{}{}
+			requireNoStart("a run queued before the stop ran after the restart")
+
+			// the runner that was busy during the stop is free again
+			close(finishFirst)
+			require.NoError(t, j.RunNow())
+			require.NoError(t, j.RunNow())
+			waitForStart()
+			requireNoStart("runs overlap after the restart")
+			finish <- struct{}{}
+			waitForStart()
+			finish <- struct{}{}
+			requireNoStart("the job ran more often than requested")
+
+			require.NoError(t, s.Shutdown())
+		})
+	}
+}
+
 func TestScheduler_LimitModeAndSingleton(t *testing.T) {
 	defer verifyNoGoroutineLeaks(t)
 	tests := []struct {
