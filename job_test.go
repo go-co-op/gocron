@@ -585,6 +585,20 @@ func TestDaylightSavingsTimePolicy_WeeklyJob(t *testing.T) {
 			time.Date(2027, 3, 28, 0, 30, 0, 0, americaNuuk),
 			time.Date(2027, 4, 10, 23, 30, 0, 0, americaNuuk),
 		},
+		{
+			// 00:30 is a run time too, but Sunday is not a day of this job, so
+			// this is still the Saturday run that was moved past midnight.
+			"run after transition - moved run at another run time keeps the interval",
+			2,
+			[]time.Weekday{time.Saturday},
+			[]time.Time{
+				time.Date(0, 0, 0, 0, 30, 0, 0, americaNuuk),
+				time.Date(0, 0, 0, 23, 30, 0, 0, americaNuuk),
+			},
+			DaylightSavingsTimeRunAfterTransition,
+			time.Date(2027, 3, 28, 0, 30, 0, 0, americaNuuk),
+			time.Date(2027, 4, 10, 0, 30, 0, 0, americaNuuk),
+		},
 	}
 
 	for _, tt := range tests {

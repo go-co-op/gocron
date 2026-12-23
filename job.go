@@ -1500,7 +1500,7 @@ func (d dailyJob) nextDay(lastRun, date time.Time, dayOffset int) time.Time {
 // example, America/Nuuk skips from 23:00 to midnight, so with
 // DaylightSavingsTimeRunAfterTransition a 23:30 run of that day runs at 00:30
 // the next day, and the interval must still count from the day before.
-// When weekdays is not nil, only a day on one of them can have such a run.
+// When weekdays is not nil, only a day on one of them can have a run.
 func runDate(lastRun time.Time, atTimes []time.Time, policy DaylightSavingsTimePolicy, weekdays []time.Weekday) time.Time {
 	// Keep the calendar date independent of local midnight, which may not exist.
 	date := time.Date(lastRun.Year(), lastRun.Month(), lastRun.Day(), 0, 0, 0, 0, time.UTC)
@@ -1509,7 +1509,8 @@ func runDate(lastRun time.Time, atTimes []time.Time, policy DaylightSavingsTimeP
 		return date
 	}
 	justBefore := lastRun.Add(-time.Nanosecond)
-	if !nextAtTime(justBefore, date, atTimes, policy).Equal(lastRun) &&
+	dateRuns := weekdays == nil || slices.Contains(weekdays, date.Weekday())
+	if (!dateRuns || !nextAtTime(justBefore, date, atTimes, policy).Equal(lastRun)) &&
 		nextAtTime(justBefore, dayBefore, atTimes, policy).Equal(lastRun) {
 		return dayBefore
 	}
