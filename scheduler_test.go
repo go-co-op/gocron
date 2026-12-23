@@ -848,6 +848,33 @@ func TestScheduler_Start(t *testing.T) {
 	})
 }
 
+func TestScheduler_DuplicateJobID(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+	clock := clockwork.NewFakeClock()
+	s := newTestScheduler(t, WithClock(clock))
+	defer func() { require.NoError(t, s.Shutdown()) }()
+
+	id := uuid.New()
+	task := NewTask(func() {})
+	first, err := s.NewJob(DurationJob(time.Hour), task, WithIdentifier(id), WithName("first"))
+	require.NoError(t, err)
+	s.Start()
+
+	second, err := s.NewJob(DurationJob(2*time.Hour), task, WithIdentifier(id), WithName("second"))
+	require.Error(t, err)
+	require.Nil(t, second)
+	jobs := s.Jobs()
+	require.Len(t, jobs, 1)
+	assert.Equal(t, "first", jobs[0].Name())
+	next, err := first.NextRun()
+	require.NoError(t, err)
+	assert.WithinDuration(t, clock.Now().Add(time.Hour), next, 0)
+
+	updated, err := s.Update(id, DurationJob(2*time.Hour), task)
+	require.NoError(t, err)
+	assert.Equal(t, id, updated.ID())
+}
+
 func TestScheduler_NewJob(t *testing.T) {
 	defer verifyNoGoroutineLeaks(t)
 	tests := []struct {
