@@ -848,6 +848,58 @@ func TestScheduler_Start(t *testing.T) {
 	})
 }
 
+func TestScheduler_UpdatePreservesJobID(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+	s := newTestScheduler(t)
+	defer func() { require.NoError(t, s.Shutdown()) }()
+
+	task := NewTask(func() {})
+	first, err := s.NewJob(DurationJob(time.Hour), task)
+	require.NoError(t, err)
+	second, err := s.NewJob(DurationJob(time.Hour), task, WithName("second"))
+	require.NoError(t, err)
+
+	updated, err := s.Update(first.ID(), DurationJob(2*time.Hour), task, WithIdentifier(second.ID()), WithName("updated"))
+	require.NoError(t, err)
+	assert.Equal(t, first.ID(), updated.ID())
+	names := make(map[uuid.UUID]string)
+	for _, j := range s.Jobs() {
+		names[j.ID()] = j.Name()
+	}
+	assert.Equal(t, map[uuid.UUID]string{first.ID(): "updated", second.ID(): "second"}, names)
+}
+
+func TestScheduler_ConcurrentUpdates(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+	s := newTestScheduler(t)
+	defer func() { require.NoError(t, s.Shutdown()) }()
+
+	job, err := s.NewJob(DurationJob(time.Hour), NewTask(func() {}))
+	require.NoError(t, err)
+	id := job.ID()
+	start := make(chan struct{})
+	errs := make(chan error, 4)
+	for i := 0; i < cap(errs); i++ {
+		go func() {
+			<-start
+			for n := 0; n < 25; n++ {
+				if _, err := s.Update(id, DurationJob(time.Hour), NewTask(func() {})); err != nil {
+					errs <- err
+					return
+				}
+			}
+			errs <- nil
+		}()
+	}
+	close(start)
+	for i := 0; i < cap(errs); i++ {
+		assert.NoError(t, <-errs)
+	}
+	jobs := s.Jobs()
+	require.Len(t, jobs, 1)
+	assert.Equal(t, id, jobs[0].ID())
+}
+
 func TestScheduler_DuplicateJobID(t *testing.T) {
 	defer verifyNoGoroutineLeaks(t)
 	clock := clockwork.NewFakeClock()

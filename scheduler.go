@@ -157,6 +157,7 @@ type scheduler struct {
 
 type newJobIn struct {
 	job    internalJob
+	update bool
 	result chan error
 }
 
@@ -813,9 +814,13 @@ func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 func (s *scheduler) selectNewJob(in newJobIn) {
 	j := in.job
 	if _, exists := s.jobs[j.id]; exists {
-		j.cancel()
-		in.result <- ErrJobAlreadyExists
-		return
+		if !in.update {
+			j.cancel()
+			in.result <- ErrJobAlreadyExists
+			return
+		}
+		// Remove and install in the same scheduler turn so updates cannot interleave.
+		s.selectRemoveJob(j.id)
 	}
 	if s.started.Load() {
 		updated, drop := s.prepareFirstRun(j)
@@ -1082,23 +1087,15 @@ func (s *scheduler) addOrUpdateJob(id uuid.UUID, definition JobDefinition, taskW
 	}
 
 	if id != uuid.Nil {
-		currentJob := requestJobCtx(s.shutdownCtx, id, s.jobOutRequestCh)
-		if currentJob != nil && currentJob.id != uuid.Nil {
-			select {
-			case <-s.shutdownCtx.Done():
-				j.cancel()
-				return nil, nil
-			case s.removeJobCh <- id:
-				<-currentJob.ctx.Done()
-			}
-		}
+		// Update keeps the original ID even when an option sets a different one.
+		j.id = id
 	}
 
 	result := make(chan error, 1)
 	select {
 	case <-s.shutdownCtx.Done():
 		j.cancel()
-	case s.newJobCh <- newJobIn{job: j, result: result}:
+	case s.newJobCh <- newJobIn{job: j, update: id != uuid.Nil, result: result}:
 		select {
 		case err := <-result:
 			if err != nil {
