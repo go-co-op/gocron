@@ -754,6 +754,9 @@ func WithDisabledDistributedJobLocker(disabled bool) JobOption {
 func WithEventListeners(eventListeners ...EventListener) JobOption {
 	return func(j *internalJob, _ time.Time) error {
 		for _, eventListener := range eventListeners {
+			if eventListener == nil {
+				return ErrEventListenerFuncNil
+			}
 			if err := eventListener(j); err != nil {
 				return err
 			}
