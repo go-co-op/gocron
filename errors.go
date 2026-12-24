@@ -18,6 +18,7 @@ var (
 	ErrDurationRandomJobPositive     = errors.New("gocron: DurationRandomJob: minimum and maximum durations must be greater than 0")
 	ErrDurationRandomJobMinMax       = errors.New("gocron: DurationRandomJob: minimum duration must be less than maximum duration")
 	ErrEventListenerFuncNil          = errors.New("gocron: eventListenerFunc must not be nil")
+	ErrJobAlreadyExists              = errors.New("gocron: job identifier already in use")
 	ErrJobNotFound                   = errors.New("gocron: job not found")
 	ErrJobParameterMismatch          = errors.New("gocron: job function called with wrong number of parameters")
 	ErrJobRunNowFailed               = errors.New("gocron: Job: RunNow: scheduler unreachable")

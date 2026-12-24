@@ -156,9 +156,9 @@ type scheduler struct {
 }
 
 type newJobIn struct {
-	ctx    context.Context
-	cancel context.CancelFunc
 	job    internalJob
+	update bool
+	result chan error
 }
 
 type jobOutRequest struct {
@@ -810,9 +810,18 @@ func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 // selectNewJob installs a job produced by addOrUpdateJob into s.jobs.
 // Runs the job's initial nextRun computation and, if the scheduler is
 // already started, wires it into the executor immediately. Signals
-// completion via in.cancel() so NewJob can return.
+// completion through the result channel so NewJob can return.
 func (s *scheduler) selectNewJob(in newJobIn) {
 	j := in.job
+	if _, exists := s.jobs[j.id]; exists {
+		if !in.update {
+			j.cancel()
+			in.result <- ErrJobAlreadyExists
+			return
+		}
+		// Remove and install in the same scheduler turn so updates cannot interleave.
+		s.selectRemoveJob(j.id)
+	}
 	if s.started.Load() {
 		updated, drop := s.prepareFirstRun(j)
 		j = updated
@@ -820,14 +829,14 @@ func (s *scheduler) selectNewJob(in newJobIn) {
 			// Store before removing so selectRemoveJob can find the
 			// brand-new job to cancel its context and notify monitors.
 			s.jobs[j.id] = j
-			in.cancel()
+			in.result <- nil
 			s.selectRemoveJob(j.id)
 			return
 		}
 	}
 
 	s.jobs[j.id] = j
-	in.cancel()
+	in.result <- nil
 }
 
 // selectRemoveJobsByTags deletes every job whose tag set intersects
@@ -1078,33 +1087,22 @@ func (s *scheduler) addOrUpdateJob(id uuid.UUID, definition JobDefinition, taskW
 	}
 
 	if id != uuid.Nil {
-		currentJob := requestJobCtx(s.shutdownCtx, id, s.jobOutRequestCh)
-		if currentJob != nil && currentJob.id != uuid.Nil {
-			select {
-			case <-s.shutdownCtx.Done():
-				j.cancel()
-				return nil, nil
-			case s.removeJobCh <- id:
-				<-currentJob.ctx.Done()
+		// Update keeps the original ID even when an option sets a different one.
+		j.id = id
+	}
+
+	result := make(chan error, 1)
+	select {
+	case <-s.shutdownCtx.Done():
+		j.cancel()
+	case s.newJobCh <- newJobIn{job: j, update: id != uuid.Nil, result: result}:
+		select {
+		case err := <-result:
+			if err != nil {
+				return nil, err
 			}
+		case <-s.shutdownCtx.Done():
 		}
-	}
-
-	newJobCtx, newJobCancel := context.WithCancel(context.Background())
-	select {
-	case <-s.shutdownCtx.Done():
-		newJobCancel()
-	case s.newJobCh <- newJobIn{
-		ctx:    newJobCtx,
-		cancel: newJobCancel,
-		job:    j,
-	}:
-	}
-
-	select {
-	case <-newJobCtx.Done():
-	case <-s.shutdownCtx.Done():
-		newJobCancel()
 	}
 
 	out := s.jobFromInternalJob(j)
