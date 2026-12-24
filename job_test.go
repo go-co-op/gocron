@@ -1241,6 +1241,11 @@ func TestWithEventListeners(t *testing.T) {
 			nil,
 		},
 		{
+			"nil event listener",
+			[]EventListener{nil},
+			ErrEventListenerFuncNil,
+		},
+		{
 			"beforeJobRuns",
 			[]EventListener{
 				BeforeJobRuns(func(_ uuid.UUID, _ string) {}),
