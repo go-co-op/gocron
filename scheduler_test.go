@@ -846,6 +846,112 @@ func TestScheduler_Start(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("calling start concurrently starts the scheduler once", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			jobOptions  []JobOption
+			advanceTime time.Duration
+		}{
+			{
+				name:        "scheduled duration job",
+				advanceTime: time.Hour,
+			},
+			{
+				name:       "start immediately job",
+				jobOptions: []JobOption{WithStartAt(WithStartImmediately())},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				for i := range 50 {
+					clock := clockwork.NewFakeClock()
+					monitor := newTestSchedulerMonitor()
+					s := newTestScheduler(t,
+						WithClock(clock),
+						WithLogger(NewLogger(LogLevelError)),
+						WithSchedulerMonitor(monitor),
+					)
+
+					var runs atomic.Int32
+					ran := make(chan struct{}, 8)
+					_, err := s.NewJob(
+						DurationJob(time.Hour),
+						NewTask(func() {
+							runs.Add(1)
+							ran <- struct{}{}
+						}),
+						tt.jobOptions...,
+					)
+					require.NoError(t, err)
+
+					ready := make(chan struct{})
+					var wg sync.WaitGroup
+					for range 4 {
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							<-ready
+							s.Start()
+						}()
+					}
+					close(ready)
+					wg.Wait()
+
+					if tt.advanceTime > 0 {
+						clock.Advance(tt.advanceTime)
+					}
+
+					select {
+					case <-ran:
+					case <-time.After(time.Second):
+						t.Fatalf("iteration %d: timed out waiting for job run", i)
+					}
+
+					require.NoError(t, s.Shutdown())
+					require.Equal(t, int64(1), monitor.getStartedCount(), "iteration %d: SchedulerStarted should be called once", i)
+					require.Equal(t, int32(1), runs.Load(), "iteration %d: job should run once", i)
+				}
+			})
+		}
+	})
+
+	t.Run("concurrent start calls return when shutdown runs concurrently", func(t *testing.T) {
+		for i := range 200 {
+			s := newTestScheduler(t, WithLogger(NewLogger(LogLevelError)))
+
+			_, err := s.NewJob(
+				DurationJob(time.Hour),
+				NewTask(func() {}),
+			)
+			require.NoError(t, err)
+
+			ready := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				var wg sync.WaitGroup
+				for range 4 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-ready
+						s.Start()
+					}()
+				}
+				close(ready)
+				wg.Wait()
+			}()
+			require.NoError(t, s.Shutdown())
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("iteration %d: concurrent Start calls still blocked 5s after Shutdown returned", i)
+			}
+		}
+	})
 }
 
 func TestScheduler_NewJob(t *testing.T) {
@@ -4345,7 +4451,7 @@ func TestScheduler_OneTimeJob_PastStartTime_DoesNotSpin(t *testing.T) {
 	// schedule time is in the past.
 	fakeClock.Advance(5 * time.Minute)
 
-	// Start() blocks on <-s.startedCh until the scheduler goroutine
+	// Start() waits on its start reply channel until the scheduler goroutine
 	// signals ready after selectStart completes. If selectStart spins
 	// (v2.21.2 behavior), this signal never arrives and Start() hangs.
 	done := make(chan struct{})
