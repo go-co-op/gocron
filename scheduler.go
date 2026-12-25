@@ -130,10 +130,9 @@ type scheduler struct {
 	// the scheduler's logger
 	logger Logger
 
-	// used to tell the scheduler to start
-	startCh chan struct{}
-	// used to report that the scheduler has started
-	startedCh chan struct{}
+	// each start request carries its own buffered result channel reporting
+	// whether this call started the scheduler
+	startCh chan chan bool
 	// each stop request carries its own buffered result channel
 	stopCh chan chan error
 	// used to report that the scheduler has shut down
@@ -209,8 +208,7 @@ func NewScheduler(options ...SchedulerOption) (Scheduler, error) {
 		newJobCh:           make(chan newJobIn),
 		removeJobCh:        make(chan uuid.UUID),
 		removeJobsByTagsCh: make(chan []string),
-		startCh:            make(chan struct{}),
-		startedCh:          make(chan struct{}),
+		startCh:            make(chan chan bool),
 		stopCh:             make(chan chan error),
 		shutdownErrCh:      make(chan error, 1),
 		jobOutRequestCh:    make(chan *jobOutRequest),
@@ -262,8 +260,8 @@ func NewScheduler(options ...SchedulerOption) (Scheduler, error) {
 			case run := <-s.runJobRequestCh:
 				s.selectRunJobRequest(run)
 
-			case <-s.startCh:
-				s.selectStart()
+			case started := <-s.startCh:
+				s.selectStart(started)
 
 			case result := <-s.stopCh:
 				s.stopScheduler(result)
@@ -848,7 +846,18 @@ func (s *scheduler) selectRemoveJobsByTags(tags []string) {
 	}
 }
 
-func (s *scheduler) selectStart() {
+func (s *scheduler) selectStart(started chan<- bool) {
+	select {
+	case <-s.shutdownCtx.Done():
+		return
+	default:
+	}
+	if s.started.Load() {
+		s.logger.Warn("gocron: scheduler already started")
+		started <- false
+		return
+	}
+
 	s.logger.Debug("gocron: scheduler starting")
 	go s.exec.start()
 
@@ -865,8 +874,9 @@ func (s *scheduler) selectStart() {
 	}
 	select {
 	case <-s.shutdownCtx.Done():
-	case s.startedCh <- struct{}{}:
+	default:
 		s.logger.Info("gocron: scheduler started")
+		started <- true
 	}
 }
 
@@ -1140,15 +1150,18 @@ func (s *scheduler) Start() {
 		return
 	}
 
+	started := make(chan bool, 1)
 	select {
 	case <-s.shutdownCtx.Done():
 		// Scheduler already shut down, don't notify
 		return
-	case s.startCh <- struct{}{}:
+	case s.startCh <- started:
 		select {
-		case <-s.startedCh:
-			// Scheduler has started
-			s.notifySchedulerStarted()
+		case didStart := <-started:
+			if didStart {
+				// Scheduler has started
+				s.notifySchedulerStarted()
+			}
 		case <-s.shutdownCtx.Done():
 			// Scheduler was shut down while starting, return instead
 			// of waiting for a start confirmation that will never come
