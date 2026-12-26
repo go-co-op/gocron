@@ -4263,6 +4263,36 @@ func TestScheduler_CronJob_DefinitionReuseDoesNotAliasCronImpl(t *testing.T) {
 	require.NoError(t, s.Shutdown())
 }
 
+func TestScheduler_CronJob_GlobalDefaultCron(t *testing.T) {
+	defer verifyNoGoroutineLeaks(t)
+
+	now := time.Date(2024, time.January, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestScheduler(t,
+		WithClock(clockwork.NewFakeClockAt(now)),
+		WithLocation(time.UTC),
+		WithGlobalJobOptions(WithCronImplementation(NewDefaultCron(true))),
+	)
+	defer func() { require.NoError(t, s.Shutdown()) }()
+
+	first, err := s.NewJob(CronJob("10 * * * * *", false), NewTask(func() {}))
+	require.NoError(t, err)
+	second, err := s.NewJob(CronJob("20 * * * * *", false), NewTask(func() {}))
+	require.NoError(t, err)
+	s.Start()
+
+	for _, tt := range []struct {
+		job  Job
+		want time.Time
+	}{
+		{first, now.Add(10 * time.Second)},
+		{second, now.Add(20 * time.Second)},
+	} {
+		next, err := tt.job.NextRun()
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, next)
+	}
+}
+
 // TestScheduler_DurationRandomJob_NextRunsIsRaceFree hammers
 // Job.NextRuns from many goroutines while the scheduler is running,
 // which previously tripped `-race` because durationRandomJob used a

@@ -300,10 +300,11 @@ func (c cronJobDefinition) setup(j *internalJob, location *time.Location, now ti
 	cronImpl := c.cron
 	if j.cron != nil {
 		cronImpl = j.cron
-	} else if dc, ok := cronImpl.(*defaultCron); ok {
+	}
+	if dc, ok := cronImpl.(*defaultCron); ok {
 		// Give each job its own defaultCron so parsing state written
-		// by IsValid isn't shared across jobs derived from the same
-		// JobDefinition, and isn't concurrently mutated by later
+		// by IsValid isn't shared across jobs using the same definition
+		// or option, and isn't concurrently mutated by later
 		// setups (e.g. Update) while another goroutine is reading
 		// through Job.NextRuns.
 		cronImpl = &defaultCron{withSeconds: dc.withSeconds}
