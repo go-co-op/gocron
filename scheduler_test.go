@@ -1130,6 +1130,26 @@ func TestScheduler_NewJobErrors(t *testing.T) {
 			ErrWeeklyJobDaysOfTheWeekNil,
 		},
 		{
+			"weekly job weekdays empty",
+			WeeklyJob(
+				1,
+				func() []time.Weekday { return nil },
+				NewAtTimes(NewAtTime(1, 0, 0)),
+			),
+			[]JobOption{WithDaylightSavingsTimePolicy(DaylightSavingsTimeSkip)},
+			ErrWeeklyJobDaysOfTheWeekEmpty,
+		},
+		{
+			"weekly job weekdays empty slice",
+			WeeklyJob(
+				1,
+				func() []time.Weekday { return []time.Weekday{} },
+				NewAtTimes(NewAtTime(1, 0, 0)),
+			),
+			nil,
+			ErrWeeklyJobDaysOfTheWeekEmpty,
+		},
+		{
 			"weekly job weekday below Sunday",
 			WeeklyJob(
 				1,
