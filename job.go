@@ -254,9 +254,18 @@ type defaultCron struct {
 // no future run relative to now (e.g. a one-shot expression already in
 // the past).
 func (c *defaultCron) IsValid(crontab string, location *time.Location, now time.Time) error {
+	crontab = strings.TrimLeft(crontab, " \t")
 	var withLocation string
 	if strings.HasPrefix(crontab, "TZ=") || strings.HasPrefix(crontab, "CRON_TZ=") {
+		// robfig/cron looks for a literal space after the zone, unlike other fields.
+		i := strings.IndexAny(crontab, " \t")
+		if i < 0 {
+			return fmt.Errorf("%w: missing schedule after time zone", ErrCronJobParse)
+		}
 		withLocation = crontab
+		if crontab[i] == '\t' {
+			withLocation = crontab[:i] + " " + crontab[i+1:]
+		}
 	} else {
 		// since the user didn't provide a timezone default to the location
 		// passed in by the scheduler. Default: time.Local
