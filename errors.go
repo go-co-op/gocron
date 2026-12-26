@@ -40,6 +40,7 @@ var (
 	ErrWeeklyJobAtTimesNil           = errors.New("gocron: WeeklyJob: atTimes must not be nil")
 	ErrWeeklyJobDaysOfTheWeek        = errors.New("gocron: WeeklyJob: daysOfTheWeek must be between Sunday and Saturday inclusive")
 	ErrWeeklyJobDaysOfTheWeekNil     = errors.New("gocron: WeeklyJob: daysOfTheWeek must not be nil")
+	ErrWeeklyJobDaysOfTheWeekEmpty   = errors.New("gocron: WeeklyJob: daysOfTheWeek must return at least one day")
 	ErrWeeklyJobHours                = errors.New("gocron: WeeklyJob: atTimes hours must be between 0 and 23 inclusive")
 	ErrWeeklyJobZeroInterval         = errors.New("gocron: WeeklyJob: interval must be greater than 0")
 	ErrWeeklyJobMinutesSeconds       = errors.New("gocron: WeeklyJob: atTimes minutes and seconds must be between 0 and 59 inclusive")

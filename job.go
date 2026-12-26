@@ -461,6 +461,9 @@ func (w weeklyJobDefinition) setup(j *internalJob, location *time.Location, _ ti
 	}
 
 	daysOfTheWeek := slices.Clone(w.daysOfTheWeek())
+	if len(daysOfTheWeek) == 0 {
+		return ErrWeeklyJobDaysOfTheWeekEmpty
+	}
 	for _, day := range daysOfTheWeek {
 		if day < time.Sunday || day > time.Saturday {
 			return ErrWeeklyJobDaysOfTheWeek
