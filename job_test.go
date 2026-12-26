@@ -44,6 +44,34 @@ func TestDurationJob_next(t *testing.T) {
 	}
 }
 
+func TestDefaultCron_TimezoneWhitespace(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	// Midnight in Tokyo is 15:00 UTC on the preceding day.
+	want := now.Add(15 * time.Hour)
+	tests := []struct {
+		name        string
+		crontab     string
+		withSeconds bool
+	}{
+		{"space separator", "TZ=Asia/Tokyo 0 0 * * *", false},
+		{"leading blanks", " \tTZ=Asia/Tokyo 0 0 * * *", false},
+		{"tab separator", "CRON_TZ=Asia/Tokyo\t0 0 * * *", false},
+		{"tabs with seconds", "TZ=Asia/Tokyo\t0\t0\t0\t*\t*\t*", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewDefaultCron(tt.withSeconds)
+			require.NoError(t, c.IsValid(tt.crontab, time.UTC, now))
+			assert.Equal(t, want, c.Next(now))
+		})
+	}
+}
+
+func TestDefaultCron_MissingScheduleAfterTimezone(t *testing.T) {
+	c := NewDefaultCron(false)
+	require.ErrorIs(t, c.IsValid("  TZ=UTC", time.UTC, time.Now()), ErrCronJobParse)
+}
+
 func TestCronJob_next_DaylightSavingsTime(t *testing.T) {
 	americaNewYork, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
