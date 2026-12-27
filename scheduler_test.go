@@ -4628,6 +4628,60 @@ func TestScheduler_WithStartAtGrace(t *testing.T) {
 
 		require.NoError(t, s.Shutdown())
 	})
+	t.Run("late dispatch reports the scheduled time and resumes from now", func(t *testing.T) {
+		defer verifyNoGoroutineLeaks(t)
+
+		start := time.Date(2026, time.July, 9, 12, 0, 0, 0, time.UTC)
+		clock := clockwork.NewFakeClockAt(start)
+		monitor := newTestSchedulerMonitor()
+		s := newTestScheduler(t, WithClock(clock), WithLocation(time.UTC), WithSchedulerMonitor(monitor))
+		defer func() { require.NoError(t, s.Shutdown()) }()
+
+		first := start.Add(time.Minute)
+		const interval = 30 * time.Second
+		started, release, ran := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		j, err := s.NewJob(DurationJob(interval), NewTask(func() { close(ran) }),
+			WithStartAt(WithStartDateTime(first)),
+			WithStartAtGrace(10*time.Minute),
+			WithEventListeners(BeforeJobRuns(func(uuid.UUID, string) {
+				close(started)
+				<-release
+			})),
+		)
+		require.NoError(t, err)
+
+		// Dispatch between ticks. The next run should be a full interval away.
+		clock.Advance(5*time.Minute + time.Second)
+		s.Start()
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first run did not start")
+		}
+		next, err := j.NextRun()
+		require.NoError(t, err)
+		assert.Equal(t, first, next)
+		following := clock.Now().Add(interval)
+		runs, err := j.NextRuns(2)
+		require.NoError(t, err)
+		assert.Equal(t, []time.Time{first, following}, runs)
+
+		unblock()
+		select {
+		case <-ran:
+		case <-time.After(2 * time.Second):
+			t.Fatal("task did not run")
+		}
+		require.Eventually(t, func() bool {
+			next, err := j.NextRun()
+			return err == nil && next.Equal(following)
+		}, 2*time.Second, 5*time.Millisecond)
+		monitor.mu.RLock()
+		defer monitor.mu.RUnlock()
+		assert.Equal(t, []time.Duration{clock.Now().Sub(first)}, monitor.jobSchedulingDelays)
+	})
 }
 
 // stubSchedule is a test jobSchedule whose next() behavior is fully

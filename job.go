@@ -1867,6 +1867,10 @@ func (j job) NextRuns(count int) ([]time.Time, error) {
 		}
 
 		from := out[i-1]
+		// Match rescheduling after a late first run within the grace period.
+		if from.Before(ij.startTime) {
+			from = ij.startTime
+		}
 		next := ij.next(from)
 		if next.IsZero() {
 			return out[:i], nil
