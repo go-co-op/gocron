@@ -540,7 +540,9 @@ func (s *scheduler) selectExecJobsOutForRescheduling(id uuid.UUID) {
 			scheduleFrom = j.nextScheduled[len(j.nextScheduled)-1]
 		}
 
-		if scheduleFrom.IsZero() {
+		// A late first run inside the grace period is recorded at its
+		// scheduled time, but the interval starts at dispatch.
+		if scheduleFrom.IsZero() || scheduleFrom.Before(j.startTime) {
 			scheduleFrom = j.startTime
 		}
 	}
@@ -768,6 +770,7 @@ func (s *scheduler) dispatchJobRun(id uuid.UUID) {
 // differ only in their store/remove bookkeeping.
 func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 	next := j.startTime
+	var missed time.Time
 	fireNow := j.startImmediately
 	if fireNow {
 		next = s.now()
@@ -780,12 +783,14 @@ func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 		}
 
 		if next.Before(s.now()) {
+			scheduled := next
 			var action firstRunAction
 			next, action = s.firstRunOrGrace(j, next)
 			switch action {
 			case firstRunDrop:
 				return j, true
 			case firstRunFireNow:
+				missed = scheduled
 				fireNow = true
 			}
 		}
@@ -803,6 +808,10 @@ func (s *scheduler) prepareFirstRun(j internalJob) (internalJob, bool) {
 		})
 	}
 	j.startTime = next
+	// NextRun and the scheduling delay monitor need the original due time.
+	if !missed.IsZero() {
+		next = missed
+	}
 	j.nextScheduled = insertNextScheduled(j.nextScheduled, next)
 	return j, false
 }
