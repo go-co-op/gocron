@@ -1340,6 +1340,14 @@ func (j *cronJob) next(lastRun time.Time) time.Time {
 		return next
 	}
 
+	// @every measures elapsed time. Two runs can legitimately share the
+	// same wall-clock time when the clocks move back by the interval.
+	if impl, ok := j.cronSchedule.(*defaultCron); ok {
+		if _, ok := impl.cronSchedule.(cron.ConstantDelaySchedule); ok {
+			return next
+		}
+	}
+
 	// Handle Daylight Saving Time fall-back: during a "fall back" transition the same
 	// wall-clock time occurs twice (e.g. 01:30 EDT then 01:30 EST).
 	// The underlying cron library may return the second occurrence as the
