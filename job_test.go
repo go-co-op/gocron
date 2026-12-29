@@ -98,6 +98,12 @@ func TestCronJob_next_DaylightSavingsTime(t *testing.T) {
 			time.Date(2026, 11, 1, 1, 30, 0, 0, americaNewYork),              // 05:30 UTC
 			time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC).In(americaNewYork), // 01:30 EST
 		},
+		{
+			"fall back - @every keeps its elapsed interval",
+			"@every 1h",
+			time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC).In(americaNewYork), // 01:30 EDT
+			time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC).In(americaNewYork), // 01:30 EST
+		},
 	}
 
 	for _, tt := range tests {
