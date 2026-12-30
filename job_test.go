@@ -2,6 +2,7 @@ package gocron
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1642,7 +1643,7 @@ func TestJob_NextRuns_EndOfSchedule(t *testing.T) {
 			require.NoError(t, err)
 			s.Start()
 
-			runs, err := j.NextRuns(5)
+			runs, err := j.NextRuns(math.MaxInt)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, runs)
 			require.NoError(t, s.Shutdown())
