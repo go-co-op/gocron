@@ -1859,24 +1859,17 @@ func (j job) NextRuns(count int) ([]time.Time, error) {
 		return slices.Clone(ij.nextScheduled[:count]), nil
 	}
 
-	out := make([]time.Time, count)
-	for i := range count {
-		if i < lengthNextScheduled {
-			out[i] = ij.nextScheduled[i]
-			continue
+	// A finite schedule may end long before count. Bound the initial
+	// allocation and grow only as more runs are found.
+	out := make([]time.Time, lengthNextScheduled, max(lengthNextScheduled, min(count, 256)))
+	copy(out, ij.nextScheduled)
+	for len(out) < count {
+		next := ij.next(out[len(out)-1])
+		if next.IsZero() || (!ij.stopTime.IsZero() && !next.Before(ij.stopTime)) {
+			break
 		}
-
-		from := out[i-1]
-		next := ij.next(from)
-		if next.IsZero() {
-			return out[:i], nil
-		}
-		if !ij.stopTime.IsZero() && !next.Before(ij.stopTime) {
-			return out[:i], nil
-		}
-		out[i] = next
+		out = append(out, next)
 	}
-
 	return out, nil
 }
 
