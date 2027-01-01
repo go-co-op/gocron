@@ -1344,7 +1344,7 @@ func ExampleWithSingletonMode() {
 			func() {
 				// this job will skip half it's executions
 				// and effectively run every 2 seconds
-				time.Sleep(1500 * time.Second)
+				time.Sleep(1500 * time.Millisecond)
 			},
 		),
 		gocron.WithSingletonMode(gocron.LimitModeReschedule),
