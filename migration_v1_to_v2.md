@@ -11,14 +11,10 @@ All major functionality has been ported over.
 - [Overview of Major Changes](#overview-of-major-changes)
 - [Installation](#installation)
 - [API Changes](#api-changes)
-- [Scheduler Creation](#scheduler-creation)
-- [Job Definition](#job-definition)
-- [Starting and Stopping the Scheduler](#starting-and-stopping-the-scheduler)
-- [Error Handling](#error-handling)
-- [Distributed Scheduling](#distributed-scheduling)
-- [Examples Migration](#examples-migration)
-- [Testing and Validation](#testing-and-validation)
-- [Troubleshooting](#troubleshooting)
+  - [Scheduler Creation](#1-scheduler-creation)
+  - [Job Creation](#2-job-creation)
+  - [Starting and Stopping the Scheduler](#3-starting-and-stopping-the-scheduler)
+  - [Error Handling](#4-error-handling)
 - [References](#references)
 
 ---
